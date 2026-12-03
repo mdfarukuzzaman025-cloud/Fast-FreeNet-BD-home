@@ -81,7 +81,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
             )
             if (protocol == SlowDnsProtocol.DNSTT) {
                 OutlinedTextField(domain,{domain=it},label={Text("DNSTT Tunnel Zone (provider value)")},singleLine=true)
-                Text("Tunnel Zone is different from the Nameserver. Enter only the exact zone supplied by your provider.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.error)
+                Text("For SlowDNS providers the tunnel zone is normally the same as the Nameserver. Change it only if your provider gives a different zone.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.error)
             } else {
                 Text("Standard SlowDNS needs the provider's matching protocol adapter. Saving a key here does not make it DNSTT-compatible.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.error)
             }

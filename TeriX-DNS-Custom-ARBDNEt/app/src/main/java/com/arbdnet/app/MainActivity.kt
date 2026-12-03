@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arbdnet.app.data.SecureProfileStore
 import com.arbdnet.app.data.vpnJantitIndia10Template
+import com.arbdnet.app.vpn.DnsttSshEngine
+import kotlinx.coroutines.launch
 
 private val BrandBlue = Color(0xFFDDF2FF)
 private val BrandRed = Color(0xFFE9154D)
@@ -43,22 +45,18 @@ class MainActivity : ComponentActivity() {
                 surface = Color.White,
                 onSurface = Ink
             )) {
-                ARBDNetApp(
-                    status = status,
-                    onStart = {
-                        // Never claim a VPN connection while transport/TUN engines are absent.
-                        status = "Not connected — VPN engine is not installed"
-                    },
-                    onStop = { status = "Disconnected" }
-                )
+                ARBDNetApp(status = status, onStatus = { status = it })
             }
         }
     }
 }
 
 @Composable
-private fun ARBDNetApp(status: String, onStart: () -> Unit, onStop: () -> Unit) {
+private fun ARBDNetApp(status: String, onStatus: (String) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val engine = remember { DnsttSshEngine(context.applicationContext) }
+    var running by remember { mutableStateOf(false) }
     val profileStore = remember { SecureProfileStore(context) }
     val initialProfiles = remember {
         profileStore.load().ifEmpty { listOf(vpnJantitIndia10Template()) }
@@ -118,8 +116,31 @@ private fun ARBDNetApp(status: String, onStart: () -> Unit, onStop: () -> Unit) 
                 modifier = Modifier.padding(padding),
                 status = status,
                 selectedServer = selectedServer,
-                onStart = { logText += "\nConnect requested — engine unavailable; no tunnel started"; onStart() },
-                onStop = { logText += "\nDisconnected"; onStop() },
+                running = running,
+                onStart = {
+                    val cfg = profiles.firstOrNull { it.id == selectedProfileId }
+                    if (cfg == null) {
+                        logText += "\nNo server selected"
+                    } else {
+                        running = true
+                        onStatus("Testing tunnel…")
+                        logText += "\nStage 1 tunnel test for ${cfg.profileName} (no VPN yet)"
+                        scope.launch {
+                            val ok = engine.start(cfg) { m -> scope.launch { logText += "\n$m" } }
+                            if (ok) {
+                                onStatus("Tunnel test OK")
+                            } else {
+                                onStatus("Test failed — see Logs")
+                                running = false
+                            }
+                        }
+                    }
+                },
+                onStop = {
+                    scope.launch { engine.stop { m -> scope.launch { logText += "\n$m" } } }
+                    running = false
+                    onStatus("Disconnected")
+                },
                 onChooseServer = { showServerPicker = true }
             )
             "Servers" -> ServerManagerScreen(profiles, selectedProfileId, onSave = { updated -> profiles = updated; profileStore.save(updated) }, onSelect = { chosen -> selectedProfileId = chosen.id; selectedServer = chosen.profileName; tab = "Home" })
@@ -171,7 +192,7 @@ private fun ARBDNetApp(status: String, onStart: () -> Unit, onStop: () -> Unit) 
         AlertDialog(
             onDismissRequest = { showSettings = false },
             title = { Text("Settings") },
-            text = { Text("ARBDNEt • Version 1.3.6\nServer profiles and encrypted local storage are available. VPN transport engine is not integrated yet, so this build cannot connect.") },
+            text = { Text("ARBDNEt • Version 1.3.6\nServer profiles and encrypted local storage are available. Stage 1 build: it tests the DNSTT tunnel and SSH login only. It does not route device traffic yet.") },
             confirmButton = { TextButton(onClick = { showSettings = false }) { Text("OK") } }
         )
     }
@@ -182,6 +203,7 @@ private fun HomeScreen(
     modifier: Modifier,
     status: String,
     selectedServer: String,
+    running: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onChooseServer: () -> Unit
@@ -200,13 +222,13 @@ private fun HomeScreen(
                 verticalArrangement = Arrangement.Center) {
                 Box(
                     Modifier.size(202.dp).clip(CircleShape).background(BrandRed).clickable {
-                        if (status == "Connected") onStop() else onStart()
+                        if (running) onStop() else onStart()
                     },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("⏻", color = Color.White, fontSize = 58.sp)
-                        Text(if (status == "Connected") "STOP" else "NOT READY", color = Color.White,
+                        Text(if (running) "STOP" else "TEST TUNNEL", color = Color.White,
                             fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -246,7 +268,7 @@ private fun HomeScreen(
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("NOT CONNECTABLE YET — VPN engine not integrated", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        Text("STAGE 1 — tunnel test only, no VPN / device traffic yet", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
     }
 }
 

@@ -15,3 +15,10 @@ show a false Connected state.
 Open the project folder in Android Studio, install Android SDK Platform 35, sync
 Gradle, and build APK. This only compiles the current profile-management app; it
 will not add the missing tunnel engine.
+
+--- v1.3.7 (Stage 1) ---
+Added: DNSTT client (built from source in CI, bundled as libdnstt.so) + SSH login
+(JSch) through the local DNSTT port, and one forwarded test connection.
+Home button is now "TEST TUNNEL". Still NOT a VPN: no TUN interface, no device
+traffic routing. Stage 2 (SOCKS + TUN forwarder) is not implemented yet.
+Not compiled or run in the authoring environment; first CI build may need fixes.

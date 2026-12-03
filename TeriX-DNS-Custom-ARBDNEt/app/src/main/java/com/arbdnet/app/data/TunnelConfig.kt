@@ -49,11 +49,11 @@ data class TunnelConfig(
  */
 fun vpnJantitIndia10Template() = TunnelConfig(
     profileName = "VPNJantit India 10",
-    protocol = SlowDnsProtocol.STANDARD_SLOWDNS,
+    protocol = SlowDnsProtocol.DNSTT,
     dnsResolver = "8.8.8.8",
     nameserver = "ns-in10.vpnjantit.com",
     dnsPublicKey = "9b7a609062c7739f67093921ae426b64652224fae94019d60df3a25a1025e775",
-    tunnelDomain = "",
+    tunnelDomain = "ns-in10.vpnjantit.com",
     sshHost = "in10.vpnjantit.com",
     sshPort = 22,
     sshUsername = "",
