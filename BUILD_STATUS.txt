@@ -1,0 +1,38 @@
+ARBDNEt v1.3.6 build status
+
+Included: Android Studio source project, profile manager, encrypted local storage,
+preloaded VPNJantit India 10 Standard SlowDNS profile, masked SSH password,
+Copy Log / Clear Log.
+
+Not included: a functional DNS transport, SSH-over-DNS chain, SOCKS/TUN packet
+forwarder, compiled APK, or a tested provider connection.
+
+Reason: this environment has no Android SDK or Gradle installation. More importantly,
+the available source still lacks the network tunnel engine. The Connect action
+intentionally reports that it cannot connect; it does not claim VPN permission or
+show a false Connected state.
+
+Open the project folder in Android Studio, install Android SDK Platform 35, sync
+Gradle, and build APK. This only compiles the current profile-management app; it
+will not add the missing tunnel engine.
+
+--- v1.3.7 (Stage 1) ---
+Added: DNSTT client (built from source in CI, bundled as libdnstt.so) + SSH login
+(JSch) through the local DNSTT port, and one forwarded test connection.
+Home button is now "TEST TUNNEL". Still NOT a VPN: no TUN interface, no device
+traffic routing. Stage 2 (SOCKS + TUN forwarder) is not implemented yet.
+Not compiled or run in the authoring environment; first CI build may need fixes.
+
+--- v1.3.8 (Stage 2, partial) ---
+Added: Socks5Server.kt, a local SOCKS5 proxy (127.0.0.1:41080, no auth, CONNECT only)
+that forwards each connection through the existing JSch SSH session (direct-tcpip).
+Started automatically after a successful SSH login.
+Still NOT a VPN: TUN interface (VpnService) and tun2socks bridge are not implemented.
+Not compiled or run yet; CI build needed.
+
+v1.3.9 (VPN layer)
+- TunnelVpnService: real VpnService. Starts DNSTT+SSH+SOCKS5, then opens TUN (10.7.0.2/32, route 0.0.0.0/0, DNS 1.1.1.1), excludes own app, passes TUN fd to tun2socks.
+- Tun2Socks.kt: JNI bridge for native library "tun2socks". If the library is missing, VPN refuses to start (no internet cut-off).
+- MainActivity: START/STOP button, VPN permission prompt (VpnService.prepare), live status and logs from service.
+- NOT YET: tun2socks native .so is not built/packaged. Needs NDK build step in CI (hev-socks5-tunnel or similar) with JNI names Java_com_arbdnet_app_vpn_Tun2Socks_startNative / stopNative.
+- Not compiled or run on phone yet.
