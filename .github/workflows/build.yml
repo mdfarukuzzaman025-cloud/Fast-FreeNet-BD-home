@@ -53,7 +53,7 @@ jobs:
       - name: Build DNSTT client for Android
         run: |
           for i in 1 2 3; do
-            git clone --depth 1 https://www.bamsoftware.com/git/dnstt.git /tmp/dnstt && break
+            git clone https://www.bamsoftware.com/git/dnstt.git /tmp/dnstt && break
             echo "clone failed, retry $i"; sleep 5
           done
           test -d /tmp/dnstt/dnstt-client
