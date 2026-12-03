@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import com.arbdnet.app.data.SecureProfileStore
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,14 +28,29 @@ class TunnelVpnService : VpnService() {
         private val _log = MutableStateFlow("")
         val logText: StateFlow<String> = _log
 
-        fun appendLog(line: String) { _log.value = _log.value + "\n" + line }
+        fun appendLog(line: String, persist: Boolean = true) {
+            _log.value = _log.value + "\n" + line
+            if (persist) CrashReporter.logLine(line)
+        }
         fun clearLog() { _log.value = "" }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> onFatal(e) })
     private var job: Job? = null
     private var tun: ParcelFileDescriptor? = null
     private var engine: DnsttSshEngine? = null
+
+    private fun onFatal(e: Throwable) {
+        appendLog("ERROR (caught): ${e.javaClass.simpleName}: ${e.message}")
+        appendLog(e.stackTrace.take(6).joinToString("\n") { "  at $it" })
+        _status.value = "Failed"
+        stopVpn()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        CrashReporter.init(applicationContext)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -46,9 +62,10 @@ class TunnelVpnService : VpnService() {
 
     private fun startVpn(profileId: String?) {
         if (tun != null) return
+        appendLog("Connect requested. Loading tun2socks library...")
         if (!Tun2Socks.available) {
             _status.value = "Failed"
-            appendLog("VPN not started: tun2socks native bridge is missing in this build.")
+            appendLog("VPN not started: tun2socks failed to load: ${Tun2Socks.loadError}")
             stopSelf()
             return
         }
@@ -87,7 +104,16 @@ class TunnelVpnService : VpnService() {
                 return@launch
             }
             tun = fd
-            val rc = Tun2Socks.start(cacheDir, fd.fd, "127.0.0.1", SOCKS_PORT, MTU)
+            appendLog("TUN interface established. Starting tun2socks...")
+            // Give the native library its own duplicate so it can close it without
+            // clashing with ParcelFileDescriptor ownership (fdsan abort on Android 10+).
+            val nativeFd = try {
+                ParcelFileDescriptor.dup(fd.fileDescriptor).detachFd()
+            } catch (e: Exception) {
+                appendLog("ERROR: cannot duplicate TUN fd: ${e.message}")
+                -1
+            }
+            val rc = if (nativeFd < 0) -2 else Tun2Socks.start(cacheDir, nativeFd, "127.0.0.1", SOCKS_PORT, MTU)
             if (rc != 0) {
                 appendLog("tun2socks start failed (code $rc). Stopping VPN.")
                 stopVpn()

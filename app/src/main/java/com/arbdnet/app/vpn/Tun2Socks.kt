@@ -10,10 +10,14 @@ import java.io.File
  * refuses to start, so the phone's internet is never cut off by mistake.
  */
 object Tun2Socks {
+    var loadError: String? = null
+        private set
+
     val available: Boolean = try {
         System.loadLibrary("hev-socks5-tunnel")
         true
     } catch (e: Throwable) {
+        loadError = "${e.javaClass.simpleName}: ${e.message}"
         false
     }
 

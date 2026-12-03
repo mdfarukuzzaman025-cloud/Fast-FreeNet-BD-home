@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arbdnet.app.data.SecureProfileStore
 import com.arbdnet.app.data.vpnJantitIndia10Template
+import com.arbdnet.app.vpn.CrashReporter
 import com.arbdnet.app.vpn.TunnelVpnService
 
 private val BrandBlue = Color(0xFFDDF2FF)
@@ -60,6 +61,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashReporter.init(applicationContext)
+        val previous = CrashReporter.collectPrevious(applicationContext)
+        if (previous.isNotBlank()) {
+            TunnelVpnService.appendLog("=== Report from previous run ===\n$previous", persist = false)
+        }
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Color(0xFF164E73),
