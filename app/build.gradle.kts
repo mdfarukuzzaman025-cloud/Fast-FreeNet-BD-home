@@ -11,8 +11,8 @@ android {
         applicationId = "com.arbdnet.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.3.10"
+        versionCode = 12
+        versionName = "1.3.11"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {
@@ -24,9 +24,8 @@ android {
     }
     buildFeatures { compose = true }
     externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+        ndkBuild {
+            path = file("src/main/cpp/Android.mk")
         }
     }
     packaging {

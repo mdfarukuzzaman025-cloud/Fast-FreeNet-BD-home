@@ -75,7 +75,7 @@ class TunnelVpnService : VpnService() {
                 .setMtu(MTU)
                 .addAddress("10.7.0.2", 32)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer("1.1.1.1")
+                .addDnsServer(Tun2Socks.MAPDNS_ADDRESS)
                 // Keep our own app outside the VPN so the DNSTT client does not loop.
                 .addDisallowedApplication(packageName)
             val fd = builder.establish()
@@ -87,7 +87,7 @@ class TunnelVpnService : VpnService() {
                 return@launch
             }
             tun = fd
-            val rc = Tun2Socks.startNative(fd.fd, "127.0.0.1", SOCKS_PORT, MTU)
+            val rc = Tun2Socks.start(cacheDir, fd.fd, "127.0.0.1", SOCKS_PORT, MTU)
             if (rc != 0) {
                 appendLog("tun2socks start failed (code $rc). Stopping VPN.")
                 stopVpn()
@@ -100,7 +100,7 @@ class TunnelVpnService : VpnService() {
 
     private fun stopVpn() {
         _status.value = "Disconnecting…"
-        try { if (Tun2Socks.available) Tun2Socks.stopNative() } catch (_: Throwable) {}
+        try { if (Tun2Socks.available) Tun2Socks.stop() } catch (_: Throwable) {}
         try { tun?.close() } catch (_: Throwable) {}
         tun = null
         val e = engine
