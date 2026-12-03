@@ -36,3 +36,10 @@ v1.3.9 (VPN layer)
 - MainActivity: START/STOP button, VPN permission prompt (VpnService.prepare), live status and logs from service.
 - NOT YET: tun2socks native .so is not built/packaged. Needs NDK build step in CI (hev-socks5-tunnel or similar) with JNI names Java_com_arbdnet_app_vpn_Tun2Socks_startNative / stopNative.
 - Not compiled or run on phone yet.
+
+v1.3.10 (tun2socks native bridge)
+- app/src/main/cpp/tun2socks_jni.c: JNI shim -> hev_socks5_tunnel_main_from_str / hev_socks5_tunnel_quit, runs in a detached thread.
+- app/src/main/cpp/CMakeLists.txt: builds libtun2socks.so from hev-socks5-tunnel sources (cloned in CI).
+- build.gradle.kts: externalNativeBuild cmake 3.22.1, ndkVersion 26.1.10909125. versionCode 11, versionName 1.3.10.
+- build.yml: installs cmake+NDK, clones hev-socks5-tunnel (depth 1, recursive).
+- NOT verified: CI compile of hev sources and CMake file list (lwip/yaml paths) not tested yet.

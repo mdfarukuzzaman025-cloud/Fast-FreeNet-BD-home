@@ -6,12 +6,13 @@ plugins {
 android {
     namespace = "com.arbdnet.app"
     compileSdk = 35
+    ndkVersion = "26.1.10909125"
     defaultConfig {
         applicationId = "com.arbdnet.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.3.9"
+        versionCode = 11
+        versionName = "1.3.10"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {
@@ -22,6 +23,12 @@ android {
         jvmTarget = "17"
     }
     buildFeatures { compose = true }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     packaging {
         jniLibs {
             useLegacyPackaging = true
