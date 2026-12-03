@@ -71,6 +71,11 @@ jobs:
           rm -rf "$D"
           git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git "$D"
           echo "hev revision: $(git -C "$D" rev-parse HEAD)"
+          test -f "$D/Android.mk"
+          echo "--- hev JNI registration (for debugging) ---"
+          grep -n -B2 -A8 "FindClass\|RegisterNatives\|JNINativeMethod" "$D/src/hev-jni.c" || true
+          echo "--- PKGNAME / CLSNAME in build files ---"
+          grep -rn "PKGNAME\|CLSNAME" "$D" --include=*.mk --include=Makefile --include=hev-jni.c | head -20 || true
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
