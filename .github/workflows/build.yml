@@ -45,6 +45,26 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" --install "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Build DNSTT client for Android
+        run: |
+          for i in 1 2 3; do
+            git clone --depth 1 https://www.bamsoftware.com/git/dnstt.git /tmp/dnstt && break
+            echo "clone failed, retry $i"; sleep 5
+          done
+          test -d /tmp/dnstt/dnstt-client
+          echo "dnstt revision: $(git -C /tmp/dnstt rev-parse HEAD)"
+          J="$GITHUB_WORKSPACE/${{ steps.project.outputs.dir }}/app/src/main/jniLibs"
+          mkdir -p "$J/arm64-v8a" "$J/armeabi-v7a"
+          cd /tmp/dnstt/dnstt-client
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$J/arm64-v8a/libdnstt.so" .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" -o "$J/armeabi-v7a/libdnstt.so" .
+          ls -l "$J"/*/libdnstt.so
+
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
