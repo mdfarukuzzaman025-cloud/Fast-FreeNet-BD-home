@@ -13,6 +13,13 @@ android {
         versionCode = 7
         versionName = "1.3.6"
     }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
     buildFeatures { compose = true }
 }
 dependencies {
