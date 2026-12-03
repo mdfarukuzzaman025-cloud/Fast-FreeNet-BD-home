@@ -43,8 +43,7 @@ object Tun2Socks {
                 "misc:\n" +
                 "  log-level: warn\n"
             )
-            TProxyService.TProxyStartService(cfg.absolutePath, tunFd)
-            0
+            if (TProxyService.TProxyStartService(cfg.absolutePath, tunFd)) 0 else -3
         } catch (e: Throwable) {
             -1
         }
