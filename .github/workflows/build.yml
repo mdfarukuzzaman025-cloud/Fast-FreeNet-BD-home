@@ -28,7 +28,7 @@ jobs:
           elif [ -f "TeriX-DNS-Custom-ARBDNEt/app/build.gradle.kts" ]; then
             echo "dir=TeriX-DNS-Custom-ARBDNEt" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::Could not find app/build.gradle.kts. Put the Android project in the repository root or keep the TeriX-DNS-Custom-ARBDNEt folder."
+            echo "::error::Could not find app/build.gradle.kts."
             exit 1
           fi
 
@@ -38,13 +38,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK packages
         run: |
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          yes | sdkmanager --licenses
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          yes | sdkmanager --licenses > /dev/null || true
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
