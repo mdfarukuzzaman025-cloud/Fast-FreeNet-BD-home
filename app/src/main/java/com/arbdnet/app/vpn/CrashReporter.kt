@@ -55,6 +55,16 @@ object CrashReporter {
                 val info = am.getHistoricalProcessExitReasons(app.packageName, 0, 1).firstOrNull()
                 if (info != null) {
                     sb.append("Previous process exit: ${reasonName(info.reason)} (status ${info.status}) ${info.description ?: ""}\n")
+                    if (info.reason == 5) {
+                        // Native crash: pull readable strings (abort message, library names) from the tombstone.
+                        try {
+                            val bytes = info.traceInputStream?.use { it.readBytes() }
+                            if (bytes != null) {
+                                val details = tombstoneStrings(bytes)
+                                if (details.isNotBlank()) sb.append("Native crash details:\n").append(details).append('\n')
+                            }
+                        } catch (_: Throwable) { }
+                    }
                 }
             } catch (_: Throwable) { }
         }
@@ -65,6 +75,31 @@ object CrashReporter {
             session.delete()
         }
         return sb.toString().trim()
+    }
+
+    private val KEYWORDS = listOf(
+        "abort", "jni", "detected", "fatal", "hev", "tun2", "dnstt", "arbdnet", "/data/app",
+        "onload", "findclass", "registernatives", "sigabrt", "sigsegv", "class", "method", "fdsan"
+    )
+
+    /** Extracts printable text runs from a tombstone and keeps the ones that look relevant. */
+    private fun tombstoneStrings(bytes: ByteArray): String {
+        val seen = LinkedHashSet<String>()
+        val cur = StringBuilder()
+        fun flush() {
+            if (cur.length >= 6) {
+                val s = cur.toString()
+                val low = s.lowercase()
+                if (KEYWORDS.any { low.contains(it) }) seen.add(s.take(300))
+            }
+            cur.setLength(0)
+        }
+        for (b in bytes) {
+            val c = b.toInt() and 0xff
+            if (c in 0x20..0x7e) cur.append(c.toChar()) else flush()
+        }
+        flush()
+        return seen.joinToString("\n").take(3000)
     }
 
     private fun reasonName(r: Int): String = when (r) {
