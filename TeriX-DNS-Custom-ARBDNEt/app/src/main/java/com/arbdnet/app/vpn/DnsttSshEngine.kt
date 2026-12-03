@@ -21,11 +21,13 @@ import kotlin.concurrent.thread
 class DnsttSshEngine(private val context: Context) {
     companion object {
         const val LOCAL_PORT = 41022
+        const val SOCKS_PORT = 41080
         private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
     }
 
     @Volatile private var process: Process? = null
     @Volatile private var session: Session? = null
+    @Volatile private var socks: Socks5Server? = null
 
     fun isRunning(): Boolean = process?.isAlive == true
 
@@ -89,6 +91,14 @@ class DnsttSshEngine(private val context: Context) {
             log("SSH authenticated. Server: ${s.serverVersion}")
             log("SSH host key: ${s.hostKey.type} ${s.hostKey.getFingerPrint(jsch)}")
             log(forwardTest(s))
+            try {
+                val srv = Socks5Server(SOCKS_PORT, { session }, log)
+                srv.start()
+                socks = srv
+                log("Stage 2: SOCKS5 proxy ready at 127.0.0.1:$SOCKS_PORT (TUN not active yet)")
+            } catch (e: Exception) {
+                log("ERROR: SOCKS5 start failed: ${e.message}")
+            }
             true
         } catch (e: Exception) {
             log("ERROR: SSH failed: ${e.message}")
@@ -131,6 +141,8 @@ class DnsttSshEngine(private val context: Context) {
     }
 
     private fun stopInternal() {
+        try { socks?.stop() } catch (_: Exception) { }
+        socks = null
         try { session?.disconnect() } catch (_: Exception) { }
         session = null
         try { process?.destroyForcibly() } catch (_: Exception) { }

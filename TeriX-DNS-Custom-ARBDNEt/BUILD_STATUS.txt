@@ -22,3 +22,10 @@ Added: DNSTT client (built from source in CI, bundled as libdnstt.so) + SSH logi
 Home button is now "TEST TUNNEL". Still NOT a VPN: no TUN interface, no device
 traffic routing. Stage 2 (SOCKS + TUN forwarder) is not implemented yet.
 Not compiled or run in the authoring environment; first CI build may need fixes.
+
+--- v1.3.8 (Stage 2, partial) ---
+Added: Socks5Server.kt, a local SOCKS5 proxy (127.0.0.1:41080, no auth, CONNECT only)
+that forwards each connection through the existing JSch SSH session (direct-tcpip).
+Started automatically after a successful SSH login.
+Still NOT a VPN: TUN interface (VpnService) and tun2socks bridge are not implemented.
+Not compiled or run yet; CI build needed.
