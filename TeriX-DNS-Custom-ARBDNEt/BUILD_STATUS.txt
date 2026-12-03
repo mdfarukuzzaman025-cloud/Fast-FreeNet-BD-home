@@ -1,0 +1,17 @@
+ARBDNEt v1.3.6 build status
+
+Included: Android Studio source project, profile manager, encrypted local storage,
+preloaded VPNJantit India 10 Standard SlowDNS profile, masked SSH password,
+Copy Log / Clear Log.
+
+Not included: a functional DNS transport, SSH-over-DNS chain, SOCKS/TUN packet
+forwarder, compiled APK, or a tested provider connection.
+
+Reason: this environment has no Android SDK or Gradle installation. More importantly,
+the available source still lacks the network tunnel engine. The Connect action
+intentionally reports that it cannot connect; it does not claim VPN permission or
+show a false Connected state.
+
+Open the project folder in Android Studio, install Android SDK Platform 35, sync
+Gradle, and build APK. This only compiles the current profile-management app; it
+will not add the missing tunnel engine.
