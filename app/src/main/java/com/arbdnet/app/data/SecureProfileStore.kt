@@ -36,9 +36,23 @@ class SecureProfileStore(context: Context) {
         val arr = JSONArray(plain)
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            TunnelConfig(id=o.optString("id"), profileName=o.optString("name"), protocol=SlowDnsProtocol.valueOf(o.optString("protocol")),
-                dnsResolver=o.optString("resolver"), nameserver=o.optString("nameserver"), dnsPublicKey=o.optString("key"), tunnelDomain=o.optString("domain"),
-                sshHost=o.optString("host"), sshPort=o.optInt("port",22), sshUsername=o.optString("username"), sshPassword=o.optString("password"), draft=o.optBoolean("draft", false))
+            TunnelConfig(
+                id = o.optString("id"), profileName = o.optString("name"),
+                protocol = enumOr(o.optString("protocol"), SlowDnsProtocol.DNSTT),
+                dnsResolver = o.optString("resolver"), nameserver = o.optString("nameserver"),
+                dnsPublicKey = o.optString("key"), tunnelDomain = o.optString("domain"),
+                sshHost = o.optString("host"), sshPort = o.optInt("port", 22),
+                sshUsername = o.optString("username"), sshPassword = o.optString("password"),
+                draft = o.optBoolean("draft", false),
+                // V2Ray fields: absent in profiles saved by older versions -> defaults.
+                kind = enumOr(o.optString("kind"), ProfileKind.SLOWDNS_SSH),
+                v2Protocol = enumOr(o.optString("v2proto"), V2Protocol.VLESS),
+                v2Network = enumOr(o.optString("v2net"), V2Network.TCP),
+                v2Host = o.optString("v2host"), v2Port = o.optInt("v2port", 443),
+                v2Uuid = o.optString("v2uuid"), v2Tls = o.optBoolean("v2tls", true),
+                v2Sni = o.optString("v2sni"), v2WsPath = o.optString("v2path", "/").ifBlank { "/" },
+                v2BypassLan = o.optBoolean("v2lan", true), vpnDns = o.optString("vdns")
+            )
         }
     } catch (_: Exception) { emptyList() }
 
@@ -47,6 +61,8 @@ class SecureProfileStore(context: Context) {
         items.forEach { c -> arr.put(JSONObject().apply {
             put("id",c.id); put("name",c.profileName); put("protocol",c.protocol.name); put("resolver",c.dnsResolver); put("nameserver",c.nameserver)
             put("key",c.dnsPublicKey); put("domain",c.tunnelDomain); put("host",c.sshHost); put("port",c.sshPort); put("username",c.sshUsername); put("password",c.sshPassword); put("draft",c.draft)
+            put("kind",c.kind.name); put("v2proto",c.v2Protocol.name); put("v2net",c.v2Network.name); put("v2host",c.v2Host); put("v2port",c.v2Port)
+            put("v2uuid",c.v2Uuid); put("v2tls",c.v2Tls); put("v2sni",c.v2Sni); put("v2path",c.v2WsPath); put("v2lan",c.v2BypassLan); put("vdns",c.vpnDns)
         }) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())

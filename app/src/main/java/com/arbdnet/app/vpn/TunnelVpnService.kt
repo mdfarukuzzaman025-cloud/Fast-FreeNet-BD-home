@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.system.Os
 import com.arbdnet.app.MainActivity
 import com.arbdnet.app.R
+import com.arbdnet.app.data.ProfileKind
 import com.arbdnet.app.data.SecureProfileStore
 import com.arbdnet.app.data.SettingsStore
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -63,13 +64,15 @@ class TunnelVpnService : VpnService() {
     )
     @Volatile private var job: Job? = null
     @Volatile private var monitor: Job? = null
+    @Volatile private var statsJob: Job? = null
     private var tun: ParcelFileDescriptor? = null
     @Volatile private var nativeFd = -1
-    private var engine: DnsttSshEngine? = null
+    private var engine: TunnelEngine? = null
     @Volatile private var stopping = false
     @Volatile private var pendingStart: String? = null
     @Volatile private var currentProfileId: String? = null
     @Volatile private var currentProfileName: String = ""
+    @Volatile private var currentKind: ProfileKind = ProfileKind.SLOWDNS_SSH
     @Volatile private var reconnectAttempts = 0
 
     private fun onFatal(e: Throwable) {
@@ -125,9 +128,11 @@ class TunnelVpnService : VpnService() {
         }
         currentProfileId = cfg.id
         currentProfileName = cfg.profileName
+        currentKind = cfg.kind
         _status.value = "Connecting…"
         job = scope.launch {
-            val eng = DnsttSshEngine(applicationContext)
+            val eng: TunnelEngine =
+                if (cfg.kind == ProfileKind.V2RAY) V2RayEngine(applicationContext) else DnsttSshEngine(applicationContext)
             engine = eng
             val ok = eng.start(cfg) { appendLog(it) }
             if (stopping) return@launch
@@ -137,12 +142,16 @@ class TunnelVpnService : VpnService() {
                 stopSelf()
                 return@launch
             }
+            // V2Ray profiles can use a real DNS server through the tunnel (UDP works with Xray);
+            // otherwise hev answers DNS itself (fast fake DNS).
+            val vpnDns = cfg.vpnDns.trim().takeIf { cfg.kind == ProfileKind.V2RAY && it.isNotEmpty() }
+                ?: Tun2Socks.MAPDNS_ADDRESS
             val builder = Builder()
                 .setSession("ARBDNEt VPN")
                 .setMtu(MTU)
                 .addAddress("10.7.0.2", 32)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer(Tun2Socks.MAPDNS_ADDRESS)
+                .addDnsServer(vpnDns)
                 // Keep our own app outside the VPN so the DNSTT client does not loop.
                 .addDisallowedApplication(packageName)
             val fd = builder.establish()
@@ -178,6 +187,10 @@ class TunnelVpnService : VpnService() {
             appendLog("VPN connected. Device traffic goes through the tunnel.")
             showConnectedNotification()
             startMonitor()
+            if (cfg.kind == ProfileKind.V2RAY) {
+                startStats()
+                scope.launch { V2RayEngine.probe { appendLog(it) } }
+            }
         }
     }
 
@@ -191,7 +204,7 @@ class TunnelVpnService : VpnService() {
             while (true) {
                 delay(4000)
                 if (stopping) break
-                if (!DnsttSshEngine.isHealthy()) {
+                if (!engineHealthy()) {
                     appendLog("Tunnel dropped (SSH or DNSTT ended).")
                     val auto = SettingsStore(applicationContext).autoReconnect
                     if (auto && reconnectAttempts < MAX_AUTO_RECONNECT) {
@@ -203,6 +216,25 @@ class TunnelVpnService : VpnService() {
                     }
                     stopVpn()
                     break
+                }
+            }
+        }
+    }
+
+    private fun engineHealthy(): Boolean =
+        if (currentKind == ProfileKind.V2RAY) V2RayEngine.isHealthy() else DnsttSshEngine.isHealthy()
+
+    /** V2Ray profiles: live speed comes from hev's packet counters. */
+    private fun startStats() {
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            while (true) {
+                delay(1000)
+                if (stopping) break
+                val st = Tun2Socks.stats()
+                if (st != null && st.size >= 4) {
+                    TrafficCounter.tx.set(st[1])
+                    TrafficCounter.rx.set(st[3])
                 }
             }
         }
@@ -224,6 +256,8 @@ class TunnelVpnService : VpnService() {
                 appendLog("Stopping VPN...")
                 monitor?.cancel()
                 monitor = null
+                statsJob?.cancel()
+                statsJob = null
                 job?.cancel()
                 job = null
                 if (Tun2Socks.available) {
@@ -237,7 +271,8 @@ class TunnelVpnService : VpnService() {
                 engine = null
                 e?.stop { appendLog(it) }
                 DnsttSshEngine.killLeftovers()
-                appendLog("DNSTT/SSH/SOCKS cleaned up")
+                V2RayEngine.killLeftovers()
+                appendLog("Engine cleaned up")
             } catch (t: Throwable) {
                 appendLog("Stop error: ${t.javaClass.simpleName}: ${t.message}")
             } finally {
@@ -344,6 +379,7 @@ class TunnelVpnService : VpnService() {
         try { tun?.close() } catch (_: Throwable) { }
         tun = null
         DnsttSshEngine.killLeftovers()
+        V2RayEngine.killLeftovers()
         scope.coroutineContext[Job]?.cancel()
         super.onDestroy()
     }

@@ -1,7 +1,7 @@
 package com.arbdnet.app.data
 
 /**
- * Provider profile model for ARBDNEt.
+ * Profile model for ARBDNEt.
  * IMPORTANT: selecting a profile type does not imply protocol compatibility.
  * STANDARD_SLOWDNS needs a provider-specific transport adapter; DNSTT needs
  * the provider's matching public key and tunnel domain.
@@ -10,6 +10,18 @@ enum class SlowDnsProtocol {
     DNSTT,
     STANDARD_SLOWDNS
 }
+
+/** Which engine runs this profile. */
+enum class ProfileKind { SLOWDNS_SSH, V2RAY }
+
+enum class V2Protocol { VLESS, VMESS }
+
+enum class V2Network { TCP, WS }
+
+inline fun <reified T : Enum<T>> enumOr(name: String?, default: T): T =
+    try { enumValueOf<T>(name ?: "") } catch (_: Exception) { default }
+
+private val IPV4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
 data class TunnelConfig(
     val id: String = java.util.UUID.randomUUID().toString(),
@@ -28,10 +40,38 @@ data class TunnelConfig(
     val sshUsername: String = "",
     val sshPassword: String = "",
     // Incomplete profile saved as a draft; it cannot be connected until completed.
-    val draft: Boolean = false
+    val draft: Boolean = false,
+    // ---- V2Ray (Xray) profiles; ignored when kind == SLOWDNS_SSH ----
+    val kind: ProfileKind = ProfileKind.SLOWDNS_SSH,
+    val v2Protocol: V2Protocol = V2Protocol.VLESS,
+    val v2Network: V2Network = V2Network.TCP,
+    val v2Host: String = "",
+    val v2Port: Int = 443,
+    val v2Uuid: String = "",
+    val v2Tls: Boolean = true,
+    val v2Sni: String = "",
+    val v2WsPath: String = "/",
+    val v2BypassLan: Boolean = true,
+    /** Optional IPv4 DNS server used by the VPN. Blank = fast built-in fake DNS. V2Ray only. */
+    val vpnDns: String = ""
 ) {
+    fun typeLabel(): String = when (kind) {
+        ProfileKind.V2RAY ->
+            "V2Ray • ${v2Protocol.name} • ${v2Network.name}" + if (v2Tls) " • TLS" else ""
+        ProfileKind.SLOWDNS_SSH ->
+            if (protocol == SlowDnsProtocol.DNSTT) "SSH + SlowDNS (DNSTT)" else "SSH + SlowDNS (Standard)"
+    }
+
     fun validate(): List<String> = buildList {
         if (profileName.isBlank()) add("Provider profile name is required")
+        if (kind == ProfileKind.V2RAY) {
+            if (v2Host.isBlank()) add("Server host is required")
+            if (v2Port !in 1..65535) add("Port must be between 1 and 65535")
+            if (v2Uuid.isBlank()) add("UUID / ID is required")
+            if (v2Network == V2Network.WS && !v2WsPath.startsWith("/")) add("WebSocket path must start with /")
+            if (vpnDns.isNotBlank() && !IPV4.matches(vpnDns.trim())) add("VPN DNS must be an IPv4 address, or leave it blank")
+            return@buildList
+        }
         if (dnsResolver.isBlank()) add("DNS resolver is required")
         if (nameserver.isBlank()) add("SlowDNS nameserver is required")
         if (sshHost.isBlank()) add("SSH host is required")

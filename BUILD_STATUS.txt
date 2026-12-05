@@ -48,3 +48,40 @@ v1.3.10 (tun2socks native bridge)
 Native build switched from hand-written CMake to hev-socks5-tunnel's own Android.mk (ndk-build).
 DNS now handled by hev mapdns (SOCKS server only supports CONNECT, not UDP ASSOCIATE).
 Not compiled in the authoring environment.
+
+--- v1.3.12 ---
+Crash diagnostics: VPN log lines are saved as they happen; after a crash the next start shows
+the previous exit reason, any Java stack trace and the last session log in Logs.
+TUN fd is duplicated for the native library; service coroutine errors are caught and logged.
+
+--- v1.3.13 ---
+Crash report now includes readable strings from the native tombstone (abort message, library names).
+CI prints hev's JNI registration code for debugging.
+
+--- v1.3.14 ---
+Fixed native crash on library load: TProxyService JNI signatures now match hev-jni.c
+(StartService/StopService/IsRunning return boolean).
+
+--- v1.3.15 ---
+Reconnect hardening: ordered teardown (hev, TUN fd, SSH, DNSTT), shared engine state so leftovers
+from an old session are killed, START during STOP is queued, hev stop is awaited, logs timestamped.
+
+--- v1.4.0 (branding + features, NOT yet built or tested on a phone) ---
+Added: ARBDNEt VPN logo (launcher icon, splash on Android 12+, header, notification), Home screen states
+(green START / blue loading / red STOP), live speed + timer, notification with Disconnect, Settings
+(auto reconnect, timeout, keep alive, notifications), server import/export (.arbdnet), drafts, delete
+confirmation, remembered selected server, faster startup (no 2 s wait, no forward test), tunnel
+health monitor + auto reconnect, rate-limited SOCKS failure log, removed unused Compose tooling libs.
+Not done / unverified: release signing, real APK size check, Samsung M21 testing.
+
+--- v1.5.0 (V2Ray support, NOT yet built or tested on a phone) ---
+Added: V2Ray profiles (VLESS, VMess; TCP or WebSocket; TLS on/off; host, port, UUID, SNI/Host, WS path;
+optional VPN DNS; bypass LAN), run by Xray-core (libxray.so, built in CI from a pinned tag). Engine selected by
+the server type; common TunnelEngine interface. Xray exposes local SOCKS5 with UDP and hev connects the TUN to it.
+Server host is resolved before the VPN starts. Xray config file is deleted right after Xray reads it.
+Live speed for V2Ray comes from hev counters. After connect, Logs show a "Tunnel check" result (log only).
+Config import/export (.arbdnet) now carries V2Ray profiles (file version 2); old files still import.
+Home START icon: the old text glyph is replaced by a vector power icon.
+CI: builds Xray, runs `xray run -test` on sample VLESS/VMess configs (keep in sync with XrayConfig.kt).
+Not done / unverified: compile, real-server test, APK size (Xray adds roughly 10-15 MB per ABI before ABI splits),
+IPv6 route/leak handling, SSH host key pinning, release signing, foreground service.

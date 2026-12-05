@@ -54,6 +54,13 @@ object Tun2Socks {
         try { TProxyService.TProxyStopService() } catch (_: Throwable) { }
     }
 
+    /**
+     * hev counters: [txPackets, txBytes, rxPackets, rxBytes]. Used for the live speed with V2Ray
+     * profiles (the SSH engine counts bytes in its SOCKS relay instead).
+     * If Upload/Download look swapped on a real phone, swap tx/rx where this is consumed.
+     */
+    fun stats(): LongArray? = try { TProxyService.TProxyGetStats() } catch (_: Throwable) { null }
+
     fun isRunning(): Boolean = try { TProxyService.TProxyIsRunning() } catch (_: Throwable) { false }
 
     /** Stops hev and waits up to 3 s until it has really exited. Call from a background thread. */

@@ -20,7 +20,7 @@ import kotlin.concurrent.thread
  *
  * This is NOT a VPN yet: no TUN interface is created and no device traffic is routed.
  */
-class DnsttSshEngine(private val context: Context) {
+class DnsttSshEngine(private val context: Context) : TunnelEngine {
     companion object {
         const val LOCAL_PORT = 41022
         const val SOCKS_PORT = 41080
@@ -51,7 +51,7 @@ class DnsttSshEngine(private val context: Context) {
 
     fun isRunning(): Boolean = process?.isAlive == true
 
-    suspend fun start(cfg: TunnelConfig, log: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun start(cfg: TunnelConfig, log: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
         stopInternal()
         val key = cfg.dnsPublicKey.filter { !it.isWhitespace() }
         val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
@@ -137,7 +137,7 @@ class DnsttSshEngine(private val context: Context) {
         }
     }
 
-    suspend fun stop(log: (String) -> Unit) = withContext(Dispatchers.IO) {
+    override suspend fun stop(log: (String) -> Unit) = withContext(Dispatchers.IO) {
         stopInternal()
         log("Tunnel stopped")
     }

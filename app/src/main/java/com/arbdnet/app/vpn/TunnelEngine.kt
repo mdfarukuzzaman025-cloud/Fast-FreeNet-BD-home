@@ -3,27 +3,14 @@ package com.arbdnet.app.vpn
 import com.arbdnet.app.data.TunnelConfig
 
 /**
- * Integration contract for the real tunnel stack:
- * DNSTT client -> local TCP forwarding -> SSH client -> SOCKS/TUN packet forwarder.
+ * A tunnel engine brings up a local SOCKS5 proxy on 127.0.0.1:41080 that forwards through
+ * the provider. TunnelVpnService then connects the Android TUN to that proxy (hev-socks5-tunnel).
  *
- * A production implementation must use audited, compatible native/client libraries,
- * protect the tunnel's underlying sockets with VpnService.protect(), forward packets
- * from the TUN file descriptor, handle DNS, reconnects and clean shutdown.
+ * Implementations: DnsttSshEngine (SlowDNS + SSH) and V2RayEngine (Xray: VLESS / VMess).
+ * Both engines run outside the VPN (the app is excluded in TunnelVpnService), so no
+ * VpnService.protect() call is needed.
  */
 interface TunnelEngine {
-    suspend fun start(config: TunnelConfig, protectSocket: (Int) -> Boolean)
-    suspend fun stop()
-    fun isRunning(): Boolean
-}
-
-class MissingTunnelEngine : TunnelEngine {
-    override suspend fun start(config: TunnelConfig, protectSocket: (Int) -> Boolean) {
-        val problems = config.validate()
-        if (problems.isNotEmpty()) throw IllegalArgumentException(problems.joinToString("\n"))
-        throw UnsupportedOperationException(
-            "Tunnel engine is not integrated. Add a DNSTT client and SSH/TUN forwarding implementation first."
-        )
-    }
-    override suspend fun stop() = Unit
-    override fun isRunning(): Boolean = false
+    suspend fun start(cfg: TunnelConfig, log: (String) -> Unit): Boolean
+    suspend fun stop(log: (String) -> Unit)
 }

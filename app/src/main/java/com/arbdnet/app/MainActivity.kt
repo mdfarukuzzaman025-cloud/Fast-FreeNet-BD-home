@@ -319,7 +319,7 @@ private fun ARBDNetApp(activity: MainActivity) {
     if (showServerPicker) {
         AlertDialog(onDismissRequest = { showServerPicker = false }, title = { Text("Select Server") },
             text = { Column { profiles.forEach { profile ->
-                Text(profile.profileName + " • " + profile.protocol.name + if (profile.draft) " (draft)" else "",
+                Text(profile.profileName + " • " + profile.typeLabel() + if (profile.draft) " (draft)" else "",
                     Modifier.fillMaxWidth().clickable {
                         choose(profile); showServerPicker = false
                     }.padding(vertical = 12.dp))
@@ -423,7 +423,12 @@ private fun HomeScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("⏻", color = Color.White, fontSize = 58.sp)
+                            Icon(
+                                painterResource(R.drawable.ic_power),
+                                contentDescription = if (connected) "Stop" else "Start",
+                                tint = Color.White,
+                                modifier = Modifier.size(64.dp)
+                            )
                             Text(label, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         }
                     }
