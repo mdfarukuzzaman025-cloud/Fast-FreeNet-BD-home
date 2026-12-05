@@ -1,6 +1,7 @@
 package com.arbdnet.app.vpn
 
 import android.content.Context
+import com.arbdnet.app.data.SettingsStore
 import com.arbdnet.app.data.TunnelConfig
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.JSch
@@ -10,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Properties
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -23,11 +25,29 @@ class DnsttSshEngine(private val context: Context) {
         const val LOCAL_PORT = 41022
         const val SOCKS_PORT = 41080
         private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
-    }
 
-    @Volatile private var process: Process? = null
-    @Volatile private var session: Session? = null
-    @Volatile private var socks: Socks5Server? = null
+        // Shared on purpose: a new engine instance must be able to kill leftovers of an old one.
+        @Volatile private var process: Process? = null
+        @Volatile private var session: Session? = null
+        @Volatile private var socks: Socks5Server? = null
+
+        /** True while the DNSTT process is alive and the SSH session is connected. */
+        fun isHealthy(): Boolean = process?.isAlive == true && session?.isConnected == true
+
+        /** Stops SOCKS, SSH and the DNSTT process, and waits briefly for the process to exit. */
+        fun killLeftovers() {
+            try { socks?.stop() } catch (_: Exception) { }
+            socks = null
+            try { session?.disconnect() } catch (_: Exception) { }
+            session = null
+            val p = process
+            process = null
+            try {
+                p?.destroyForcibly()
+                p?.waitFor(3, TimeUnit.SECONDS)
+            } catch (_: Throwable) { }
+        }
+    }
 
     fun isRunning(): Boolean = process?.isAlive == true
 
@@ -44,6 +64,10 @@ class DnsttSshEngine(private val context: Context) {
             return@withContext false
         }
 
+        val settings = SettingsStore(context)
+        val timeoutMs = settings.connectTimeoutSec * 1000
+        val keepMs = settings.keepAliveSec * 1000
+
         val bin = File(context.applicationInfo.nativeLibraryDir, "libdnstt.so")
         if (!bin.exists()) {
             log("ERROR: DNSTT binary not found at ${bin.path} (CPU not supported by this build?)")
@@ -51,6 +75,7 @@ class DnsttSshEngine(private val context: Context) {
         }
 
         log("Starting DNSTT: resolver=$resolver domain=$domain")
+        val ready = java.util.concurrent.CountDownLatch(1)
         try {
             val started = ProcessBuilder(
                 bin.absolutePath, "-udp", resolver, "-pubkey", key, domain, "127.0.0.1:$LOCAL_PORT"
@@ -58,7 +83,10 @@ class DnsttSshEngine(private val context: Context) {
             process = started
             thread(isDaemon = true, name = "dnstt-log") {
                 try {
-                    started.inputStream.bufferedReader().forEachLine { log("dnstt: $it") }
+                    started.inputStream.bufferedReader().forEachLine {
+                        log("dnstt: $it")
+                        if (it.contains("begin session")) ready.countDown()
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -67,7 +95,9 @@ class DnsttSshEngine(private val context: Context) {
             return@withContext false
         }
 
-        delay(2000)
+        // Start SSH as soon as DNSTT reports its session (max 4 s) instead of a fixed 2 s wait.
+        ready.await(4, TimeUnit.SECONDS)
+        delay(150)
         val proc = process
         if (proc == null || !proc.isAlive) {
             val code = try { proc?.exitValue() } catch (_: Exception) { null }
@@ -76,7 +106,7 @@ class DnsttSshEngine(private val context: Context) {
             return@withContext false
         }
 
-        log("DNSTT running. SSH login via 127.0.0.1:$LOCAL_PORT (can take up to 60 s over DNS)")
+        log("DNSTT running. SSH login via 127.0.0.1:$LOCAL_PORT (timeout ${timeoutMs / 1000} s)")
         try {
             val jsch = JSch()
             val s = jsch.getSession(cfg.sshUsername, "127.0.0.1", LOCAL_PORT)
@@ -85,12 +115,12 @@ class DnsttSshEngine(private val context: Context) {
             props.setProperty("StrictHostKeyChecking", "no")
             props.setProperty("PreferredAuthentications", "password,keyboard-interactive")
             s.setConfig(props)
-            s.setServerAliveInterval(15000)
-            s.connect(60000)
+            s.setServerAliveInterval(keepMs)
+            s.setServerAliveCountMax(3)
+            s.connect(timeoutMs)
             session = s
             log("SSH authenticated. Server: ${s.serverVersion}")
             log("SSH host key: ${s.hostKey.type} ${s.hostKey.getFingerPrint(jsch)}")
-            log(forwardTest(s))
             try {
                 val srv = Socks5Server(SOCKS_PORT, { session }, log)
                 srv.start()
@@ -140,12 +170,5 @@ class DnsttSshEngine(private val context: Context) {
         }
     }
 
-    private fun stopInternal() {
-        try { socks?.stop() } catch (_: Exception) { }
-        socks = null
-        try { session?.disconnect() } catch (_: Exception) { }
-        session = null
-        try { process?.destroyForcibly() } catch (_: Exception) { }
-        process = null
-    }
+    private fun stopInternal() = killLeftovers()
 }

@@ -26,7 +26,9 @@ data class TunnelConfig(
     val sshHost: String = "",
     val sshPort: Int = 22,
     val sshUsername: String = "",
-    val sshPassword: String = ""
+    val sshPassword: String = "",
+    // Incomplete profile saved as a draft; it cannot be connected until completed.
+    val draft: Boolean = false
 ) {
     fun validate(): List<String> = buildList {
         if (profileName.isBlank()) add("Provider profile name is required")

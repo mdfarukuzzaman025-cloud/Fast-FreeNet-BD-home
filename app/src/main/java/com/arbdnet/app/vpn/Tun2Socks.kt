@@ -49,7 +49,19 @@ object Tun2Socks {
         }
     }
 
-    fun stop() {
+    /** Non-blocking stop request (safe on the main thread). */
+    fun requestStop() {
         try { TProxyService.TProxyStopService() } catch (_: Throwable) { }
+    }
+
+    fun isRunning(): Boolean = try { TProxyService.TProxyIsRunning() } catch (_: Throwable) { false }
+
+    /** Stops hev and waits up to 3 s until it has really exited. Call from a background thread. */
+    fun stop() {
+        requestStop()
+        val deadline = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < deadline && isRunning()) {
+            try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+        }
     }
 }

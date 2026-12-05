@@ -38,7 +38,7 @@ class SecureProfileStore(context: Context) {
             val o = arr.getJSONObject(i)
             TunnelConfig(id=o.optString("id"), profileName=o.optString("name"), protocol=SlowDnsProtocol.valueOf(o.optString("protocol")),
                 dnsResolver=o.optString("resolver"), nameserver=o.optString("nameserver"), dnsPublicKey=o.optString("key"), tunnelDomain=o.optString("domain"),
-                sshHost=o.optString("host"), sshPort=o.optInt("port",22), sshUsername=o.optString("username"), sshPassword=o.optString("password"))
+                sshHost=o.optString("host"), sshPort=o.optInt("port",22), sshUsername=o.optString("username"), sshPassword=o.optString("password"), draft=o.optBoolean("draft", false))
         }
     } catch (_: Exception) { emptyList() }
 
@@ -46,7 +46,7 @@ class SecureProfileStore(context: Context) {
         val arr = JSONArray()
         items.forEach { c -> arr.put(JSONObject().apply {
             put("id",c.id); put("name",c.profileName); put("protocol",c.protocol.name); put("resolver",c.dnsResolver); put("nameserver",c.nameserver)
-            put("key",c.dnsPublicKey); put("domain",c.tunnelDomain); put("host",c.sshHost); put("port",c.sshPort); put("username",c.sshUsername); put("password",c.sshPassword)
+            put("key",c.dnsPublicKey); put("domain",c.tunnelDomain); put("host",c.sshHost); put("port",c.sshPort); put("username",c.sshUsername); put("password",c.sshPassword); put("draft",c.draft)
         }) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())

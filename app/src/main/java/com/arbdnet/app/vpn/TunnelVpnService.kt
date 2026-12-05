@@ -1,18 +1,32 @@
 package com.arbdnet.app.vpn
 
-import android.content.Context
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.system.Os
+import com.arbdnet.app.MainActivity
+import com.arbdnet.app.R
 import com.arbdnet.app.data.SecureProfileStore
+import com.arbdnet.app.data.SettingsStore
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class TunnelVpnService : VpnService() {
 
@@ -22,23 +36,41 @@ class TunnelVpnService : VpnService() {
         const val EXTRA_PROFILE_ID = "profile_id"
         private const val MTU = 1500
         private const val SOCKS_PORT = 41080
+        private const val CHANNEL_ID = "arbdnet_vpn"
+        private const val NOTIF_ID = 1001
+        private const val MAX_AUTO_RECONNECT = 5
 
         private val _status = MutableStateFlow("Disconnected")
         val status: StateFlow<String> = _status
         private val _log = MutableStateFlow("")
         val logText: StateFlow<String> = _log
+        /** SystemClock.elapsedRealtime() when the VPN became connected, 0 when not connected. */
+        private val _connectedAt = MutableStateFlow(0L)
+        val connectedAt: StateFlow<Long> = _connectedAt
+        private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
         fun appendLog(line: String, persist: Boolean = true) {
-            _log.value = _log.value + "\n" + line
-            if (persist) CrashReporter.logLine(line)
+            val t = synchronized(clock) { clock.format(Date()) }
+            val stamped = "$t $line"
+            _log.value = _log.value + "\n" + stamped
+            if (persist) CrashReporter.logLine(stamped)
         }
         fun clearLog() { _log.value = "" }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> onFatal(e) })
-    private var job: Job? = null
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> onFatal(e) }
+    )
+    @Volatile private var job: Job? = null
+    @Volatile private var monitor: Job? = null
     private var tun: ParcelFileDescriptor? = null
+    @Volatile private var nativeFd = -1
     private var engine: DnsttSshEngine? = null
+    @Volatile private var stopping = false
+    @Volatile private var pendingStart: String? = null
+    @Volatile private var currentProfileId: String? = null
+    @Volatile private var currentProfileName: String = ""
+    @Volatile private var reconnectAttempts = 0
 
     private fun onFatal(e: Throwable) {
         appendLog("ERROR (caught): ${e.javaClass.simpleName}: ${e.message}")
@@ -54,14 +86,29 @@ class TunnelVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> stopVpn()
-            ACTION_START -> startVpn(intent.getStringExtra(EXTRA_PROFILE_ID))
+            ACTION_STOP -> {
+                pendingStart = null
+                stopVpn()
+            }
+            ACTION_START -> {
+                reconnectAttempts = 0
+                val id = intent.getStringExtra(EXTRA_PROFILE_ID)
+                if (stopping) {
+                    pendingStart = id
+                    appendLog("Previous disconnect still finishing; will connect right after.")
+                } else {
+                    startVpn(id)
+                }
+            }
         }
         return START_NOT_STICKY
     }
 
     private fun startVpn(profileId: String?) {
-        if (tun != null) return
+        if (tun != null || job?.isActive == true) {
+            appendLog("Already connecting or connected.")
+            return
+        }
         appendLog("Connect requested. Loading tun2socks library...")
         if (!Tun2Socks.available) {
             _status.value = "Failed"
@@ -76,11 +123,14 @@ class TunnelVpnService : VpnService() {
             stopSelf()
             return
         }
+        currentProfileId = cfg.id
+        currentProfileName = cfg.profileName
         _status.value = "Connecting…"
         job = scope.launch {
             val eng = DnsttSshEngine(applicationContext)
             engine = eng
             val ok = eng.start(cfg) { appendLog(it) }
+            if (stopping) return@launch
             if (!ok) {
                 _status.value = "Failed"
                 appendLog("Tunnel/SSH failed, VPN not started.")
@@ -88,7 +138,7 @@ class TunnelVpnService : VpnService() {
                 return@launch
             }
             val builder = Builder()
-                .setSession("ARBDNEt")
+                .setSession("ARBDNEt VPN")
                 .setMtu(MTU)
                 .addAddress("10.7.0.2", 32)
                 .addRoute("0.0.0.0", 0)
@@ -96,6 +146,7 @@ class TunnelVpnService : VpnService() {
                 // Keep our own app outside the VPN so the DNSTT client does not loop.
                 .addDisallowedApplication(packageName)
             val fd = builder.establish()
+            if (stopping) { try { fd?.close() } catch (_: Throwable) { }; return@launch }
             if (fd == null) {
                 _status.value = "Failed"
                 appendLog("VPN permission not granted or TUN could not open.")
@@ -105,44 +156,194 @@ class TunnelVpnService : VpnService() {
             }
             tun = fd
             appendLog("TUN interface established. Starting tun2socks...")
-            // Give the native library its own duplicate so it can close it without
-            // clashing with ParcelFileDescriptor ownership (fdsan abort on Android 10+).
-            val nativeFd = try {
+            // The native library gets its own duplicate so closing it cannot clash with
+            // ParcelFileDescriptor ownership (fdsan abort on Android 10+).
+            val dupFd = try {
                 ParcelFileDescriptor.dup(fd.fileDescriptor).detachFd()
             } catch (e: Exception) {
                 appendLog("ERROR: cannot duplicate TUN fd: ${e.message}")
                 -1
             }
-            val rc = if (nativeFd < 0) -2 else Tun2Socks.start(cacheDir, nativeFd, "127.0.0.1", SOCKS_PORT, MTU)
+            nativeFd = dupFd
+            val rc = if (dupFd < 0) -2 else Tun2Socks.start(cacheDir, dupFd, "127.0.0.1", SOCKS_PORT, MTU)
             if (rc != 0) {
                 appendLog("tun2socks start failed (code $rc). Stopping VPN.")
+                _status.value = "Failed"
                 stopVpn()
                 return@launch
             }
+            TrafficCounter.reset()
+            _connectedAt.value = SystemClock.elapsedRealtime()
             _status.value = "Connected"
             appendLog("VPN connected. Device traffic goes through the tunnel.")
+            showConnectedNotification()
+            startMonitor()
         }
     }
 
+    /**
+     * Watches the tunnel. If DNSTT or SSH dies the TUN would silently blackhole all traffic,
+     * so we tear everything down and (if enabled) reconnect automatically.
+     */
+    private fun startMonitor() {
+        monitor?.cancel()
+        monitor = scope.launch {
+            while (true) {
+                delay(4000)
+                if (stopping) break
+                if (!DnsttSshEngine.isHealthy()) {
+                    appendLog("Tunnel dropped (SSH or DNSTT ended).")
+                    val auto = SettingsStore(applicationContext).autoReconnect
+                    if (auto && reconnectAttempts < MAX_AUTO_RECONNECT) {
+                        reconnectAttempts++
+                        appendLog("Auto reconnect attempt $reconnectAttempts/$MAX_AUTO_RECONNECT...")
+                        pendingStart = currentProfileId
+                    } else if (auto) {
+                        appendLog("Auto reconnect gave up after $MAX_AUTO_RECONNECT attempts.")
+                    }
+                    stopVpn()
+                    break
+                }
+            }
+        }
+    }
+
+    /**
+     * Full teardown in a fixed order, on a background thread, so that a new connection never
+     * starts while the old tunnel is still half alive (stale SSH/DNSTT/hev/TUN state).
+     */
     private fun stopVpn() {
+        if (stopping) return
+        stopping = true
+        val keepFailed = _status.value == "Failed"
+        val wasConnected = _connectedAt.value != 0L
+        _connectedAt.value = 0L
         _status.value = "Disconnecting…"
-        try { if (Tun2Socks.available) Tun2Socks.stop() } catch (_: Throwable) {}
-        try { tun?.close() } catch (_: Throwable) {}
-        tun = null
-        val e = engine
-        engine = null
         scope.launch {
-            e?.stop { appendLog(it) }
-            _status.value = "Disconnected"
-            appendLog("VPN stopped.")
-            stopSelf()
+            try {
+                appendLog("Stopping VPN...")
+                monitor?.cancel()
+                monitor = null
+                job?.cancel()
+                job = null
+                if (Tun2Socks.available) {
+                    Tun2Socks.stop()
+                    appendLog("tun2socks stopped")
+                }
+                closeNativeFd()
+                try { tun?.close() } catch (_: Throwable) { }
+                tun = null
+                val e = engine
+                engine = null
+                e?.stop { appendLog(it) }
+                DnsttSshEngine.killLeftovers()
+                appendLog("DNSTT/SSH/SOCKS cleaned up")
+            } catch (t: Throwable) {
+                appendLog("Stop error: ${t.javaClass.simpleName}: ${t.message}")
+            } finally {
+                stopping = false
+                val next = pendingStart
+                pendingStart = null
+                if (next != null) {
+                    appendLog("Reconnecting...")
+                    startVpn(next)
+                } else {
+                    _status.value = if (keepFailed) "Failed" else "Disconnected"
+                    appendLog("VPN stopped.")
+                    if (wasConnected) showDisconnectedNotification() else cancelNotification()
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    // ---------- notifications (plain notifications; the system also shows its own VPN key icon)
+
+    private fun notificationManager(): NotificationManager {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "VPN status", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        return nm
+    }
+
+    private fun baseNotification(title: String, text: String): Notification.Builder {
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_vpn)
+            .setLargeIcon(BitmapFactory.decodeResource(resources, R.drawable.logo_header))
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(open)
+    }
+
+    private fun showConnectedNotification() {
+        if (!SettingsStore(this).notifications) return
+        try {
+            val stopPi = PendingIntent.getService(
+                this, 1,
+                Intent(this, TunnelVpnService::class.java).setAction(ACTION_STOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val n = baseNotification("ARBDNEt VPN connected", currentProfileName)
+                .setOngoing(true)
+                .addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.ic_stat_vpn), "Disconnect", stopPi
+                    ).build()
+                )
+                .build()
+            notificationManager().notify(NOTIF_ID, n)
+        } catch (_: Throwable) { }
+    }
+
+    private fun showDisconnectedNotification() {
+        if (!SettingsStore(this).notifications) { cancelNotification(); return }
+        try {
+            val n = baseNotification("ARBDNEt VPN disconnected", "Tap to open the app")
+                .setAutoCancel(true)
+                .setTimeoutAfter(10_000)
+                .build()
+            notificationManager().notify(NOTIF_ID, n)
+        } catch (_: Throwable) { }
+    }
+
+    private fun cancelNotification() {
+        try { getSystemService(NotificationManager::class.java).cancel(NOTIF_ID) } catch (_: Throwable) { }
+    }
+
+    /** Closes the native copy of the TUN fd if the native library did not already close it. */
+    private fun closeNativeFd() {
+        val fd = nativeFd
+        nativeFd = -1
+        if (fd < 0) return
+        try {
+            val target = Os.readlink("/proc/self/fd/$fd")
+            if (target.contains("tun")) {
+                ParcelFileDescriptor.adoptFd(fd).close()
+                appendLog("Closed leftover TUN fd")
+            }
+        } catch (_: Throwable) {
+            // Already closed by native code.
         }
     }
 
     override fun onRevoke() { stopVpn() }
 
     override fun onDestroy() {
-        try { tun?.close() } catch (_: Throwable) {}
+        // Last-resort cleanup so nothing keeps running or holding ports after the service dies.
+        _connectedAt.value = 0L
+        try { if (Tun2Socks.available) Tun2Socks.requestStop() } catch (_: Throwable) { }
+        closeNativeFd()
+        try { tun?.close() } catch (_: Throwable) { }
+        tun = null
+        DnsttSshEngine.killLeftovers()
         scope.coroutineContext[Job]?.cancel()
         super.onDestroy()
     }

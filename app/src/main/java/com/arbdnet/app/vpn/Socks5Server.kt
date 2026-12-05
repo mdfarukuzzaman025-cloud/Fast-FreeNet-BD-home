@@ -8,6 +8,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -20,6 +21,8 @@ class Socks5Server(
     private val log: (String) -> Unit,
 ) {
     @Volatile private var server: ServerSocket? = null
+    @Volatile private var lastFailLogAt = 0L
+    private val failCount = AtomicInteger(0)
 
     fun start() {
         val ss = ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))
@@ -84,7 +87,13 @@ class Socks5Server(
                         it.connect(30000)
                     }
                 } catch (e: Exception) {
-                    log("SOCKS connect failed $host:$port: ${e.message}")
+                    val now = System.currentTimeMillis()
+                    val n = failCount.incrementAndGet()
+                    if (now - lastFailLogAt > 5000) {
+                        lastFailLogAt = now
+                        failCount.set(0)
+                        log("SOCKS connect failed $host:$port: ${e.message}" + if (n > 1) " (+${n - 1} similar)" else "")
+                    }
                     reply(out, 5) // connection refused
                     return
                 }
@@ -116,6 +125,7 @@ class Socks5Server(
                     if (n < 0) break
                     remoteOut.write(buf, 0, n)
                     remoteOut.flush()
+                    TrafficCounter.tx.addAndGet(n.toLong())
                 }
             } catch (_: Exception) {
             } finally {
@@ -130,6 +140,7 @@ class Socks5Server(
                 if (n < 0) break
                 clientOut.write(buf, 0, n)
                 clientOut.flush()
+                TrafficCounter.rx.addAndGet(n.toLong())
             }
         } catch (_: Exception) {
         } finally {

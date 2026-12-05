@@ -1,38 +1,52 @@
 package com.arbdnet.app
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.collectAsState
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arbdnet.app.data.SecureProfileStore
+import com.arbdnet.app.data.SettingsStore
+import com.arbdnet.app.data.TunnelConfig
 import com.arbdnet.app.data.vpnJantitIndia10Template
 import com.arbdnet.app.vpn.CrashReporter
+import com.arbdnet.app.vpn.TrafficCounter
 import com.arbdnet.app.vpn.TunnelVpnService
+import kotlinx.coroutines.delay
+import java.util.Locale
 
 private val BrandBlue = Color(0xFFDDF2FF)
 private val BrandRed = Color(0xFFE9154D)
+private val BrandGreen = Color(0xFF16A34A)
+private val BrandBlueStrong = Color(0xFF2563EB)
 private val PageBg = Color(0xFFF4F6FB)
 private val Ink = Color(0xFF111827)
 private val Muted = Color(0xFF596273)
@@ -48,6 +62,9 @@ class MainActivity : ComponentActivity() {
         }
         pendingAfterPermission = null
     }
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     fun requestVpn(then: () -> Unit) {
         val intent = VpnService.prepare(this)
@@ -66,6 +83,11 @@ class MainActivity : ComponentActivity() {
         if (previous.isNotBlank()) {
             TunnelVpnService.appendLog("=== Report from previous run ===\n$previous", persist = false)
         }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Color(0xFF164E73),
@@ -79,25 +101,76 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun speedText(bytesPerSec: Long): String = when {
+    bytesPerSec >= 1_048_576 -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / 1_048_576.0)
+    bytesPerSec >= 1024 -> String.format(Locale.US, "%.0f KB/s", bytesPerSec / 1024.0)
+    else -> "$bytesPerSec B/s"
+}
+
+private fun elapsedText(sec: Long): String =
+    String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
+
 @Composable
 private fun ARBDNetApp(activity: MainActivity) {
     val context = LocalContext.current
     val status by TunnelVpnService.status.collectAsState()
     val logText by TunnelVpnService.logText.collectAsState()
+    val connectedAt by TunnelVpnService.connectedAt.collectAsState()
+    val settings = remember { SettingsStore(context) }
     val profileStore = remember { SecureProfileStore(context) }
     val initialProfiles = remember {
         profileStore.load().ifEmpty { listOf(vpnJantitIndia10Template()) }
     }
     var profiles by remember { mutableStateOf(initialProfiles) }
-    var selectedProfileId by remember { mutableStateOf<String?>(profiles.firstOrNull()?.id) }
+    var selectedProfileId by remember {
+        mutableStateOf(
+            settings.selectedProfileId?.takeIf { id -> initialProfiles.any { it.id == id } }
+                ?: initialProfiles.firstOrNull()?.id
+        )
+    }
     var tab by remember { mutableStateOf("Home") }
-    var selectedServer by remember { mutableStateOf(profiles.firstOrNull()?.profileName ?: "Select Server") }
+    var selectedServer by remember {
+        mutableStateOf(initialProfiles.firstOrNull { it.id == selectedProfileId }?.profileName ?: "Select Server")
+    }
     LaunchedEffect(Unit) {
         if (profileStore.load().isEmpty()) profileStore.save(initialProfiles)
     }
     var showServerPicker by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    val running = status == "Connected" || status == "Connecting…"
+    val running = status == "Connected" || status == "Connecting…" || status == "Disconnecting…"
+
+    // Live speed (bytes relayed through the SSH tunnel per second) and connection timer.
+    var rxSpeed by remember { mutableStateOf(0L) }
+    var txSpeed by remember { mutableStateOf(0L) }
+    LaunchedEffect(status) {
+        if (status == "Connected") {
+            var lastRx = TrafficCounter.rx.get()
+            var lastTx = TrafficCounter.tx.get()
+            while (true) {
+                delay(1000)
+                val r = TrafficCounter.rx.get()
+                val t = TrafficCounter.tx.get()
+                rxSpeed = r - lastRx
+                txSpeed = t - lastTx
+                lastRx = r
+                lastTx = t
+            }
+        } else {
+            rxSpeed = 0L
+            txSpeed = 0L
+        }
+    }
+    var elapsedSec by remember { mutableStateOf(0L) }
+    LaunchedEffect(connectedAt) {
+        if (connectedAt == 0L) {
+            elapsedSec = 0L
+        } else {
+            while (true) {
+                elapsedSec = (SystemClock.elapsedRealtime() - connectedAt) / 1000
+                delay(1000)
+            }
+        }
+    }
 
     fun startVpn(id: String) {
         val i = Intent(context, TunnelVpnService::class.java)
@@ -110,15 +183,29 @@ private fun ARBDNetApp(activity: MainActivity) {
         context.startService(Intent(context, TunnelVpnService::class.java).setAction(TunnelVpnService.ACTION_STOP))
     }
 
+    fun choose(p: TunnelConfig) {
+        selectedProfileId = p.id
+        selectedServer = p.profileName
+        settings.selectedProfileId = p.id
+    }
+
     Scaffold(
         containerColor = PageBg,
         topBar = {
             Row(
-                Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 24.dp, vertical = 18.dp),
+                Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("ARBDNEt", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painterResource(R.drawable.logo_header),
+                        contentDescription = "ARBDNEt VPN logo",
+                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp))
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("ARBDNEt VPN", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+                }
                 IconButton(onClick = { showSettings = true }) {
                     Text("⚙", color = Muted, fontSize = 22.sp)
                 }
@@ -155,18 +242,44 @@ private fun ARBDNetApp(activity: MainActivity) {
                 status = status,
                 selectedServer = selectedServer,
                 running = running,
+                rxSpeed = rxSpeed,
+                txSpeed = txSpeed,
+                elapsedSec = elapsedSec,
                 onStart = {
                     val cfg = profiles.firstOrNull { it.id == selectedProfileId }
                     if (cfg == null) {
                         TunnelVpnService.appendLog("No server selected")
                     } else {
-                        activity.requestVpn { startVpn(cfg.id) }
+                        val problems = cfg.validate()
+                        if (cfg.draft || problems.isNotEmpty()) {
+                            TunnelVpnService.appendLog("Server incomplete: ${problems.firstOrNull() ?: "draft"}. Open Servers > Edit and complete it.")
+                            Toast.makeText(context, "Complete the server details first", Toast.LENGTH_LONG).show()
+                        } else {
+                            activity.requestVpn { startVpn(cfg.id) }
+                        }
                     }
                 },
                 onStop = { stopVpn() },
                 onChooseServer = { showServerPicker = true }
             )
-            "Servers" -> ServerManagerScreen(profiles, selectedProfileId, onSave = { updated -> profiles = updated; profileStore.save(updated) }, onSelect = { chosen -> selectedProfileId = chosen.id; selectedServer = chosen.profileName; tab = "Home" })
+            "Servers" -> ServerManagerScreen(
+                profiles,
+                selectedProfileId,
+                onSave = { updated ->
+                    profiles = updated
+                    profileStore.save(updated)
+                    val current = updated.firstOrNull { it.id == selectedProfileId }
+                    if (current == null) {
+                        val first = updated.firstOrNull()
+                        selectedProfileId = first?.id
+                        selectedServer = first?.profileName ?: "Select Server"
+                        settings.selectedProfileId = first?.id
+                    } else {
+                        selectedServer = current.profileName
+                    }
+                },
+                onSelect = { chosen -> choose(chosen); tab = "Home" }
+            )
             "Logs" -> {
                 Column(Modifier.fillMaxSize().padding(padding).padding(20.dp)) {
                     Text("Connection Logs", fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -189,8 +302,10 @@ private fun ARBDNetApp(activity: MainActivity) {
                         ) { Text("CLEAR") }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Card(Modifier.fillMaxWidth()) {
-                        Text(logText.ifBlank { "No logs yet" }, Modifier.fillMaxWidth().padding(16.dp), color = Muted)
+                    Card(Modifier.fillMaxWidth().weight(1f)) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(logText.ifBlank { "No logs yet" }, Modifier.fillMaxWidth().padding(16.dp), color = Muted)
+                        }
                     }
                 }
             }
@@ -204,20 +319,55 @@ private fun ARBDNetApp(activity: MainActivity) {
     if (showServerPicker) {
         AlertDialog(onDismissRequest = { showServerPicker = false }, title = { Text("Select Server") },
             text = { Column { profiles.forEach { profile ->
-                Text(profile.profileName + " • " + profile.protocol.name, Modifier.fillMaxWidth().clickable {
-                    selectedProfileId = profile.id; selectedServer = profile.profileName; showServerPicker = false
-                }.padding(vertical = 12.dp))
+                Text(profile.profileName + " • " + profile.protocol.name + if (profile.draft) " (draft)" else "",
+                    Modifier.fillMaxWidth().clickable {
+                        choose(profile); showServerPicker = false
+                    }.padding(vertical = 12.dp))
             }; if (profiles.isEmpty()) Text("Add a server from the Servers tab") } },
             confirmButton = { TextButton(onClick = { showServerPicker = false }) { Text("Close") } })
     }
     if (showSettings) {
-        AlertDialog(
-            onDismissRequest = { showSettings = false },
-            title = { Text("Settings") },
-            text = { Text("ARBDNEt • Version 1.3.9\nVPN mode: device traffic goes through the SSH tunnel after you allow the VPN permission. Needs tun2socks native library in the build.") },
-            confirmButton = { TextButton(onClick = { showSettings = false }) { Text("OK") } }
-        )
+        SettingsDialog(settings) { showSettings = false }
     }
+}
+
+@Composable
+private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
+    var auto by remember { mutableStateOf(settings.autoReconnect) }
+    var notif by remember { mutableStateOf(settings.notifications) }
+    var timeout by remember { mutableStateOf(settings.connectTimeoutSec) }
+    var keep by remember { mutableStateOf(settings.keepAliveSec) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Settings") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto reconnect")
+                    Switch(checked = auto, onCheckedChange = { auto = it; settings.autoReconnect = it })
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Notifications")
+                    Switch(checked = notif, onCheckedChange = { notif = it; settings.notifications = it })
+                }
+                Text("Connection timeout (seconds)", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(20, 40, 60, 90).forEach { v ->
+                        FilterChip(selected = timeout == v, onClick = { timeout = v; settings.connectTimeoutSec = v }, label = { Text("$v") })
+                    }
+                }
+                Text("Keep alive interval (seconds)", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(10, 15, 30, 60).forEach { v ->
+                        FilterChip(selected = keep == v, onClick = { keep = v; settings.keepAliveSec = v }, label = { Text("$v") })
+                    }
+                }
+                Text("Changes apply from the next connection.", color = Muted, fontSize = 12.sp)
+                Text("ARBDNEt VPN • Version 1.4.0", color = Muted, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
 }
 
 @Composable
@@ -226,54 +376,99 @@ private fun HomeScreen(
     status: String,
     selectedServer: String,
     running: Boolean,
+    rxSpeed: Long,
+    txSpeed: Long,
+    elapsedSec: Long,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onChooseServer: () -> Unit
 ) {
+    val connected = status == "Connected"
+    val busy = status == "Connecting…" || status == "Disconnecting…"
+    val buttonColor = when {
+        connected -> BrandRed
+        busy -> BrandBlueStrong
+        else -> BrandGreen
+    }
+    val label = when {
+        connected -> "STOP"
+        status == "Connecting…" -> "CANCEL"
+        status == "Disconnecting…" -> "WAIT"
+        else -> "START"
+    }
     Column(
-        modifier.fillMaxSize().padding(horizontal = 28.dp).padding(top = 28.dp),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp).padding(top = 20.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Card(
-            Modifier.fillMaxWidth().height(390.dp),
+            Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center) {
-                Box(
-                    Modifier.size(202.dp).clip(CircleShape).background(BrandRed).clickable {
-                        if (running) onStop() else onStart()
-                    },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("⏻", color = Color.White, fontSize = 58.sp)
-                        Text(if (running) "STOP" else "START", color = Color.White,
-                            fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(Modifier.size(226.dp), contentAlignment = Alignment.Center) {
+                    if (busy) {
+                        CircularProgressIndicator(Modifier.fillMaxSize(), color = BrandBlueStrong, strokeWidth = 6.dp)
+                    }
+                    Box(
+                        Modifier.size(200.dp).clip(CircleShape).background(buttonColor)
+                            .clickable(enabled = status != "Disconnecting…") {
+                                if (running) onStop() else onStart()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("⏻", color = Color.White, fontSize = 58.sp)
+                            Text(label, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(22.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(12.dp).clip(CircleShape).background(BrandRed))
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(buttonColor))
                     Spacer(Modifier.width(10.dp))
                     Text(status, fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Ink)
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(if (selectedServer == "Select Server") "Add a server to begin" else selectedServer,
-                    fontSize = 17.sp, color = Muted)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (selectedServer == "Select Server") "Add a server to begin" else selectedServer,
+                    fontSize = 17.sp, color = Muted
+                )
+                if (connected) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(elapsedText(elapsedSec), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    SpeedBox("↓ Download", speedText(rxSpeed))
+                    SpeedBox("↑ Upload", speedText(txSpeed))
+                }
             }
         }
-        Spacer(Modifier.height(22.dp))
-        Card(Modifier.fillMaxWidth().clickable(onClick = onChooseServer),
-            shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Spacer(Modifier.height(18.dp))
+        Card(
+            Modifier.fillMaxWidth().clickable(onClick = onChooseServer),
+            shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 17.dp)) {
                 Text("SERVER", fontSize = 13.sp, color = Muted, fontWeight = FontWeight.Bold)
                 Text(selectedServer, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Ink)
             }
         }
-        Spacer(Modifier.height(18.dp))
-        Text("VPN mode — first START asks for VPN permission", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(12.dp))
+        Text("The first START asks for VPN permission", color = Muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun SpeedBox(title: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, fontSize = 13.sp, color = Muted, fontWeight = FontWeight.SemiBold)
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink)
     }
 }
