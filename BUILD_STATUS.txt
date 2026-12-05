@@ -85,3 +85,34 @@ Home START icon: the old text glyph is replaced by a vector power icon.
 CI: builds Xray, runs `xray run -test` on sample VLESS/VMess configs (keep in sync with XrayConfig.kt).
 Not done / unverified: compile, real-server test, APK size (Xray adds roughly 10-15 MB per ABI before ABI splits),
 IPv6 route/leak handling, SSH host key pinning, release signing, foreground service.
+
+--- v1.6.0 (NOT yet built or tested on a phone) ---
+Added: SlowDNS + VLESS / VMess (V2Ray carried through a DNSTT tunnel): DNSTT client opens a local port,
+Xray's outbound connects to it. Editor now mirrors the reference: SlowDNS | Direct V2Ray, then VLESS | VMess | SSH.
+Fixed: exported .arbdnet files now keep the SSH password / V2Ray UUID by default (checkbox on), so an imported
+config works without retyping. Tunnel zone defaults to the NS domain.
+Size: arm64-v8a only (Samsung M21 is arm64), images converted to WebP (res 789 KB -> 126 KB), and CI also builds a
+minified release APK (ARBDNEt-release-small-apk) next to the debug APK (ARBDNEt-debug-apk, safe fallback).
+CI: Xray tag falls back to the newest release if the pinned tag is missing; schema checks are warnings, not failures.
+Unverified: compile, SlowDNS+V2Ray against a real server, release (R8) build behaviour, real APK sizes.
+
+--- v1.6.1 (NOT yet built or tested on a phone) ---
+UI: Create/Edit Server dialog redone like the reference "New Config": header with Reset, Config Name, Note,
+Connection Parameters (SlowDNS | Direct V2Ray, VLESS | VMESS | SSH, TCP | WS, UUID, SNI + TLS, NS Domain,
+Public Key, DNS Resolver), footer Save Draft / Save & Export / Cancel. SlowDNS + VLESS/VMess has no Server
+Host / Port (only Direct V2Ray shows them). New fields: Note, Xray Mux. Tunnel zone moved under "advanced"
+(shown automatically when an existing profile uses a different zone, so nothing is lost).
+Battery: V2Ray log lines are rate-limited and dnstt "begin/end stream" lines are skipped (they were written to the
+screen log and to a file for every connection); in-memory log and session.log are size-capped; Xray and the V2Ray
+DNSTT run with GOMAXPROCS=2; speed/timer loops sleep while the app is in the background; the V2Ray stats loop
+samples every 10 s in the background (1 s on screen); the V2Ray health check runs every 8 s (SSH keeps 4 s).
+Stability: stuck-tunnel detection for V2Ray (apps keep sending, nothing comes back for 60 s -> reconnect, no extra
+data used); reconnect attempts reset after 90 s up; probe waits 25 s over SlowDNS; TLS + SlowDNS requires an SNI.
+SlowDNS + SSH is untouched (DnsttSshEngine, Socks5Server, Tun2Socks files are identical to v1.6.0).
+Not done / unverified: compile, real-server test, whether hev tx/rx order matches Upload/Download on screen,
+DoH/DoT resolver option, IPv6 leak, release signing.
+
+--- v1.6.2 (NOT yet built or tested on a phone) ---
+SlowDNS + VLESS/VMess form now shows Server Host and Port (optional) like the reference. Server Host is the default
+SNI / WebSocket Host; Port is only saved with the config (the DNS tunnel decides where traffic goes).
+TLS check accepts a Server Host name as the SNI source.

@@ -57,12 +57,12 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
          * SOCKS5 port. It does not change the connection state; it tells the user in Logs whether
          * the server really answers (wrong UUID / SNI / path / blocked server show up here).
          */
-        suspend fun probe(log: (String) -> Unit) = withContext(Dispatchers.IO) {
+        suspend fun probe(viaDns: Boolean, log: (String) -> Unit) = withContext(Dispatchers.IO) {
             val t0 = SystemClock.elapsedRealtime()
             try {
                 Socket().use { s ->
                     s.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), 2000)
-                    s.soTimeout = 10_000
+                    s.soTimeout = if (viaDns) 25_000 else 10_000 // a DNS tunnel needs more time
                     val out = s.getOutputStream()
                     val inp = DataInputStream(s.getInputStream())
                     out.write(byteArrayOf(5, 1, 0)); out.flush()
@@ -136,11 +136,14 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         try {
             val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath).redirectErrorStream(true)
             pb.environment()["XRAY_LOCATION_ASSET"] = workDir.absolutePath
+            // Fewer Go threads: less CPU wake-up and battery use; plenty for tunnel speeds.
+            pb.environment()["GOMAXPROCS"] = "2"
             val started = pb.start()
             process = started
+            val limiter = LineLimiter(log)
             thread(isDaemon = true, name = "xray-log") {
                 try {
-                    started.inputStream.bufferedReader().forEachLine { log("xray: $it") }
+                    started.inputStream.bufferedReader().forEachLine { limiter.emit("xray: $it") }
                 } catch (_: Exception) { }
             }
         } catch (e: Exception) {
@@ -189,15 +192,21 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         log("Starting DNSTT: resolver=$resolver domain=$domain")
         val ready = CountDownLatch(1)
         try {
-            val p = ProcessBuilder(
+            val pb = ProcessBuilder(
                 bin.absolutePath, "-udp", resolver, "-pubkey", key, domain, "127.0.0.1:$DNSTT_PORT"
-            ).redirectErrorStream(true).start()
+            ).redirectErrorStream(true)
+            pb.environment()["GOMAXPROCS"] = "2"
+            val p = pb.start()
             dnstt = p
+            val limiter = LineLimiter(log)
             thread(isDaemon = true, name = "dnstt-log") {
                 try {
                     p.inputStream.bufferedReader().forEachLine {
-                        log("dnstt: $it")
                         if (it.contains("begin session")) ready.countDown()
+                        // dnstt prints two lines for every connection; browsing makes hundreds per
+                        // minute, and each line costs CPU and a file write. Keep everything else.
+                        if (it.contains("begin stream") || it.contains("end stream")) return@forEachLine
+                        limiter.emit("dnstt: $it")
                     }
                 } catch (_: Exception) { }
             }
@@ -243,5 +252,36 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         if (ip.isNullOrBlank()) { log("ERROR: cannot resolve $host"); return null }
         log("Resolved $host -> $ip")
         return ip
+    }
+}
+
+/**
+ * Lets at most [max] lines through per [windowMs]; the rest are counted and summarized.
+ * Stops a failing connection storm from flooding the log (CPU, file writes, memory).
+ */
+private class LineLimiter(
+    private val log: (String) -> Unit,
+    private val max: Int = 20,
+    private val windowMs: Long = 10_000
+) {
+    private var windowStart = 0L
+    private var count = 0
+    private var dropped = 0
+
+    @Synchronized
+    fun emit(line: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - windowStart >= windowMs) {
+            if (dropped > 0) log("($dropped similar log lines hidden)")
+            windowStart = now
+            count = 0
+            dropped = 0
+        }
+        if (count < max) {
+            count++
+            log(line)
+        } else {
+            dropped++
+        }
     }
 }

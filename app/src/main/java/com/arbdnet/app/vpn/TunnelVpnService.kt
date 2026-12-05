@@ -24,6 +24,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -40,6 +43,8 @@ class TunnelVpnService : VpnService() {
         private const val CHANNEL_ID = "arbdnet_vpn"
         private const val NOTIF_ID = 1001
         private const val MAX_AUTO_RECONNECT = 5
+        /** V2Ray: apps keep sending but nothing comes back for this long -> the tunnel is stuck. */
+        private const val STALL_MS = 60_000L
 
         private val _status = MutableStateFlow("Disconnected")
         val status: StateFlow<String> = _status
@@ -53,7 +58,11 @@ class TunnelVpnService : VpnService() {
         fun appendLog(line: String, persist: Boolean = true) {
             val t = synchronized(clock) { clock.format(Date()) }
             val stamped = "$t $line"
-            _log.value = _log.value + "\n" + stamped
+            // Keep the in-memory log bounded; a long session must not grow it without limit.
+            _log.update { cur ->
+                val next = cur + "\n" + stamped
+                if (next.length > 40_000) next.takeLast(30_000).substringAfter('\n') else next
+            }
             if (persist) CrashReporter.logLine(stamped)
         }
         fun clearLog() { _log.value = "" }
@@ -189,7 +198,7 @@ class TunnelVpnService : VpnService() {
             startMonitor()
             if (cfg.kind == ProfileKind.V2RAY) {
                 startStats()
-                scope.launch { V2RayEngine.probe { appendLog(it) } }
+                scope.launch { V2RayEngine.probe(cfg.v2ViaDns) { appendLog(it) } }
             }
         }
     }
@@ -201,40 +210,77 @@ class TunnelVpnService : VpnService() {
     private fun startMonitor() {
         monitor?.cancel()
         monitor = scope.launch {
+            val upSince = SystemClock.elapsedRealtime()
             while (true) {
-                delay(4000)
+                // V2Ray profiles check less often (battery); SSH profiles keep the original 4 s.
+                delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
                 if (stopping) break
                 if (!engineHealthy()) {
-                    appendLog("Tunnel dropped (SSH or DNSTT ended).")
-                    val auto = SettingsStore(applicationContext).autoReconnect
-                    if (auto && reconnectAttempts < MAX_AUTO_RECONNECT) {
-                        reconnectAttempts++
-                        appendLog("Auto reconnect attempt $reconnectAttempts/$MAX_AUTO_RECONNECT...")
-                        pendingStart = currentProfileId
-                    } else if (auto) {
-                        appendLog("Auto reconnect gave up after $MAX_AUTO_RECONNECT attempts.")
-                    }
-                    stopVpn()
+                    handleTunnelLost("Tunnel dropped (SSH or DNSTT ended).")
                     break
+                }
+                // V2Ray: after 90 s up, earlier drops no longer use up the reconnect attempts.
+                if (currentKind == ProfileKind.V2RAY && SystemClock.elapsedRealtime() - upSince > 90_000) {
+                    reconnectAttempts = 0
                 }
             }
         }
     }
 
+    private fun handleTunnelLost(message: String) {
+        appendLog(message)
+        val auto = SettingsStore(applicationContext).autoReconnect
+        if (auto && reconnectAttempts < MAX_AUTO_RECONNECT) {
+            reconnectAttempts++
+            appendLog("Auto reconnect attempt $reconnectAttempts/$MAX_AUTO_RECONNECT...")
+            pendingStart = currentProfileId
+        } else if (auto) {
+            appendLog("Auto reconnect gave up after $MAX_AUTO_RECONNECT attempts.")
+        }
+        stopVpn()
+    }
+
     private fun engineHealthy(): Boolean =
         if (currentKind == ProfileKind.V2RAY) V2RayEngine.isHealthy() else DnsttSshEngine.isHealthy()
 
-    /** V2Ray profiles: live speed comes from hev's packet counters. */
+    /**
+     * V2Ray profiles. Live speed comes from hev's packet counters, and the same counters detect a
+     * stuck tunnel at no data cost: apps keep sending but nothing comes back for 60 s -> reconnect.
+     * Samples every 1 s while the screen is on top, every 10 s in the background (battery).
+     */
     private fun startStats() {
         statsJob?.cancel()
         statsJob = scope.launch {
+            var lastTx = 0L
+            var lastRx = 0L
+            var stallSince = 0L
+            var txAtStall = 0L
             while (true) {
-                delay(1000)
+                if (TrafficCounter.visible.value) {
+                    delay(1000)
+                } else {
+                    // Wakes at once when the app comes back to the screen.
+                    withTimeoutOrNull(10_000) { TrafficCounter.visible.first { it } }
+                }
                 if (stopping) break
-                val st = Tun2Socks.stats()
-                if (st != null && st.size >= 4) {
-                    TrafficCounter.tx.set(st[1])
-                    TrafficCounter.rx.set(st[3])
+                val st = Tun2Socks.stats() ?: continue
+                if (st.size < 4) continue
+                val tx = st[1]
+                val rx = st[3]
+                TrafficCounter.tx.set(tx)
+                TrafficCounter.rx.set(rx)
+                val now = SystemClock.elapsedRealtime()
+                if (rx > lastRx) {
+                    stallSince = 0L // something came back: alive
+                } else if (tx > lastTx && stallSince == 0L) {
+                    stallSince = now
+                    txAtStall = lastTx
+                }
+                lastTx = tx
+                lastRx = rx
+                if (stallSince != 0L && now - stallSince >= STALL_MS && tx - txAtStall >= 4096) {
+                    handleTunnelLost("No data came back for ${STALL_MS / 1000} s while apps were sending. The tunnel looks stuck.")
+                    break
                 }
             }
         }

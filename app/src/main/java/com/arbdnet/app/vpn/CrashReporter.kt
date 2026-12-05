@@ -33,7 +33,12 @@ object CrashReporter {
 
     fun logLine(line: String) {
         try {
-            dir?.let { File(it, "session.log").appendText(line + "\n") }
+            dir?.let {
+                val f = File(it, "session.log")
+                // Keep the file small: when it passes 200 KB keep only the newest part.
+                if (f.length() > 200_000) f.writeText(f.readText().takeLast(60_000))
+                f.appendText(line + "\n")
+            }
         } catch (_: Throwable) { }
     }
 

@@ -59,6 +59,7 @@ object XrayConfig {
             .put("protocol", if (cfg.v2Protocol == V2Protocol.VLESS) "vless" else "vmess")
             .put("settings", settings)
             .put("streamSettings", stream)
+        if (cfg.v2Mux) proxy.put("mux", JSONObject().put("enabled", true).put("concurrency", 8))
         val direct = JSONObject().put("tag", "direct").put("protocol", "freedom").put("settings", JSONObject())
         val block = JSONObject().put("tag", "block").put("protocol", "blackhole").put("settings", JSONObject())
 

@@ -41,6 +41,7 @@ import com.arbdnet.app.vpn.CrashReporter
 import com.arbdnet.app.vpn.TrafficCounter
 import com.arbdnet.app.vpn.TunnelVpnService
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import java.util.Locale
 
 private val BrandBlue = Color(0xFFDDF2FF)
@@ -74,6 +75,16 @@ class MainActivity : ComponentActivity() {
             pendingAfterPermission = then
             vpnPermission.launch(intent)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        TrafficCounter.visible.value = true
+    }
+
+    override fun onStop() {
+        TrafficCounter.visible.value = false
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,16 +155,21 @@ private fun ARBDNetApp(activity: MainActivity) {
     var txSpeed by remember { mutableStateOf(0L) }
     LaunchedEffect(status) {
         if (status == "Connected") {
-            var lastRx = TrafficCounter.rx.get()
-            var lastTx = TrafficCounter.tx.get()
             while (true) {
-                delay(1000)
-                val r = TrafficCounter.rx.get()
-                val t = TrafficCounter.tx.get()
-                rxSpeed = r - lastRx
-                txSpeed = t - lastTx
-                lastRx = r
-                lastTx = t
+                // Sleep (no wake-ups) while the app is in the background.
+                TrafficCounter.visible.first { it }
+                var lastRx = TrafficCounter.rx.get()
+                var lastTx = TrafficCounter.tx.get()
+                while (TrafficCounter.visible.value) {
+                    delay(1000)
+                    if (!TrafficCounter.visible.value) break
+                    val r = TrafficCounter.rx.get()
+                    val t = TrafficCounter.tx.get()
+                    rxSpeed = r - lastRx
+                    txSpeed = t - lastTx
+                    lastRx = r
+                    lastTx = t
+                }
             }
         } else {
             rxSpeed = 0L
@@ -166,6 +182,7 @@ private fun ARBDNetApp(activity: MainActivity) {
             elapsedSec = 0L
         } else {
             while (true) {
+                TrafficCounter.visible.first { it }
                 elapsedSec = (SystemClock.elapsedRealtime() - connectedAt) / 1000
                 delay(1000)
             }

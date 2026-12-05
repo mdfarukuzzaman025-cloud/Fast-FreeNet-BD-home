@@ -56,7 +56,11 @@ data class TunnelConfig(
     /** Optional IPv4 DNS server used by the VPN. Blank = fast built-in fake DNS. V2Ray only. */
     val vpnDns: String = "",
     /** V2Ray carried through a SlowDNS (DNSTT) tunnel: uses nameserver / dnsPublicKey / tunnelDomain / dnsResolver. */
-    val v2ViaDns: Boolean = false
+    val v2ViaDns: Boolean = false,
+    /** Free-text note shown on the server card. */
+    val note: String = "",
+    /** Xray Mux: several connections share one stream (fewer handshakes over a slow DNS tunnel). */
+    val v2Mux: Boolean = false
 ) {
     fun typeLabel(): String = when (kind) {
         ProfileKind.V2RAY ->
@@ -73,6 +77,10 @@ data class TunnelConfig(
                 if (dnsResolver.isBlank()) add("DNS resolver is required")
                 if (nameserver.isBlank()) add("SlowDNS NS domain is required")
                 if (!HEX64.matches(dnsPublicKey.filter { !it.isWhitespace() })) add("SlowDNS public key must be 64 hex characters")
+                // The SNI comes from the SNI field, else from Server Host (when it is a name, not an IP).
+                if (v2Tls && v2Sni.isBlank() && (v2Host.isBlank() || IPV4.matches(v2Host.trim()))) {
+                    add("SNI / Host (or a Server Host name) is required when TLS is on")
+                }
             } else {
                 if (v2Host.isBlank()) add("Server host is required")
                 if (v2Port !in 1..65535) add("Port must be between 1 and 65535")
