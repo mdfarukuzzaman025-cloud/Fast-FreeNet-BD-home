@@ -12,28 +12,43 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
  * V2Ray engine: runs the Xray-core binary (bundled as libxray.so, built in CI) with a local
  * SOCKS5 inbound on 127.0.0.1:41080. hev-socks5-tunnel connects the TUN to that port.
+ *
+ * Two modes:
+ *  - Direct V2Ray: Xray connects to the server host:port.
+ *  - SlowDNS + V2Ray: the DNSTT client (libdnstt.so) opens a local TCP port that the provider's
+ *    DNSTT server forwards to its V2Ray inbound; Xray's outbound connects to that local port.
  */
 class V2RayEngine(private val context: Context) : TunnelEngine {
     companion object {
         const val SOCKS_PORT = 41080
+        private const val DNSTT_PORT = 41022
 
         // Shared on purpose: a new engine instance must be able to kill leftovers of an old one.
         @Volatile private var process: Process? = null
+        @Volatile private var dnstt: Process? = null
 
-        fun isHealthy(): Boolean = process?.isAlive == true
+        fun isHealthy(): Boolean {
+            val d = dnstt
+            return process?.isAlive == true && (d == null || d.isAlive)
+        }
 
         fun killLeftovers() {
             val p = process
+            val d = dnstt
             process = null
+            dnstt = null
+            try { p?.destroyForcibly() } catch (_: Throwable) { }
+            try { d?.destroyForcibly() } catch (_: Throwable) { }
             try {
-                p?.destroyForcibly()
                 p?.waitFor(3, TimeUnit.SECONDS)
+                d?.waitFor(3, TimeUnit.SECONDS)
             } catch (_: Throwable) { }
         }
 
@@ -83,6 +98,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
 
     override suspend fun start(cfg: TunnelConfig, log: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
         killLeftovers()
+        DnsttSshEngine.killLeftovers() // free the shared local ports
         val problems = cfg.validate()
         if (problems.isNotEmpty()) { log("ERROR: ${problems.first()}"); return@withContext false }
 
@@ -93,18 +109,30 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         }
 
         val host = cfg.v2Host.trim()
-        val ip = resolve(host, log) ?: return@withContext false
+        val address: String
+        val port: Int
+        val target: String
+        if (cfg.v2ViaDns) {
+            if (!startDnstt(cfg, log)) { killLeftovers(); return@withContext false }
+            address = "127.0.0.1"
+            port = DNSTT_PORT
+            target = "SlowDNS ${cfg.nameserver.trim()}"
+        } else {
+            address = resolve(host, log) ?: return@withContext false
+            port = cfg.v2Port
+            target = "$host:${cfg.v2Port}"
+        }
 
         val workDir = File(context.cacheDir, "xray").apply { mkdirs() }
         val cfgFile = File(workDir, "config.json")
         try {
-            cfgFile.writeText(XrayConfig.build(cfg, ip, SOCKS_PORT))
+            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT))
         } catch (e: Exception) {
             log("ERROR: cannot write Xray config: ${e.message}")
             return@withContext false
         }
 
-        log("Starting Xray: ${cfg.v2Protocol.name} ${cfg.v2Network.name}${if (cfg.v2Tls) " + TLS" else ""} -> $host:${cfg.v2Port}")
+        log("Starting Xray: ${cfg.v2Protocol.name} ${cfg.v2Network.name}${if (cfg.v2Tls) " + TLS" else ""} -> $target")
         try {
             val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath).redirectErrorStream(true)
             pb.environment()["XRAY_LOCATION_ASSET"] = workDir.absolutePath
@@ -146,6 +174,45 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
     override suspend fun stop(log: (String) -> Unit) = withContext(Dispatchers.IO) {
         killLeftovers()
         log("Xray stopped")
+    }
+
+    /** Starts the DNSTT client for SlowDNS + V2Ray profiles and waits until it reports its session. */
+    private fun startDnstt(cfg: TunnelConfig, log: (String) -> Unit): Boolean {
+        val key = cfg.dnsPublicKey.filter { !it.isWhitespace() }
+        val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
+        val resolver = cfg.dnsResolver.trim().let { if (it.contains(":")) it else "$it:53" }
+        val bin = File(context.applicationInfo.nativeLibraryDir, "libdnstt.so")
+        if (!bin.exists()) {
+            log("ERROR: DNSTT binary not found at ${bin.path} (CPU not supported by this build?)")
+            return false
+        }
+        log("Starting DNSTT: resolver=$resolver domain=$domain")
+        val ready = CountDownLatch(1)
+        try {
+            val p = ProcessBuilder(
+                bin.absolutePath, "-udp", resolver, "-pubkey", key, domain, "127.0.0.1:$DNSTT_PORT"
+            ).redirectErrorStream(true).start()
+            dnstt = p
+            thread(isDaemon = true, name = "dnstt-log") {
+                try {
+                    p.inputStream.bufferedReader().forEachLine {
+                        log("dnstt: $it")
+                        if (it.contains("begin session")) ready.countDown()
+                    }
+                } catch (_: Exception) { }
+            }
+        } catch (e: Exception) {
+            log("ERROR: cannot start DNSTT: ${e.message}")
+            return false
+        }
+        ready.await(4, TimeUnit.SECONDS)
+        try { Thread.sleep(150) } catch (_: InterruptedException) { }
+        val p = dnstt
+        if (p == null || !p.isAlive) {
+            log("ERROR: DNSTT exited early. Check resolver, NS domain and public key.")
+            return false
+        }
+        return true
     }
 
     private fun portOpen(): Boolean = try {

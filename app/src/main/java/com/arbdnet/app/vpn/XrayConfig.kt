@@ -19,8 +19,11 @@ object XrayConfig {
 
     fun isIpLiteral(h: String) = h.contains(':') || IPV4.matches(h)
 
-    /** [serverIp] is the already-resolved address of the server (resolved before the VPN is up). */
-    fun build(cfg: TunnelConfig, serverIp: String, socksPort: Int): String {
+    /**
+     * [address]/[port] is where Xray connects: the already-resolved server (resolved before the VPN
+     * is up), or 127.0.0.1 and the local DNSTT port when the profile runs over SlowDNS.
+     */
+    fun build(cfg: TunnelConfig, address: String, port: Int, socksPort: Int): String {
         val host = cfg.v2Host.trim()
         // SNI and WebSocket Host header: user value, else the server hostname (not for bare IPs).
         val sni = cfg.v2Sni.trim().ifBlank { if (isIpLiteral(host)) "" else host }
@@ -31,7 +34,7 @@ object XrayConfig {
         } else {
             user.put("alterId", 0).put("security", "auto")
         }
-        val server = JSONObject().put("address", serverIp).put("port", cfg.v2Port).put("users", JSONArray().put(user))
+        val server = JSONObject().put("address", address).put("port", port).put("users", JSONArray().put(user))
         val settings = JSONObject().put("vnext", JSONArray().put(server))
 
         val ws = cfg.v2Network == V2Network.WS
@@ -78,7 +81,7 @@ object XrayConfig {
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", JSONArray().put(proxy).put(direct).put(block))
             .put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
-            .put("policy", JSONObject().put("levels", JSONObject().put("0", JSONObject().put("handshake", 8).put("connIdle", 300))))
+            .put("policy", JSONObject().put("levels", JSONObject().put("0", JSONObject().put("handshake", if (cfg.v2ViaDns) 30 else 8).put("connIdle", 300))))
         return root.toString()
     }
 }

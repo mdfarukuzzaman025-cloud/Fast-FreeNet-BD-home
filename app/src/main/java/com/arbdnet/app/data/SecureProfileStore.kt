@@ -51,7 +51,8 @@ class SecureProfileStore(context: Context) {
                 v2Host = o.optString("v2host"), v2Port = o.optInt("v2port", 443),
                 v2Uuid = o.optString("v2uuid"), v2Tls = o.optBoolean("v2tls", true),
                 v2Sni = o.optString("v2sni"), v2WsPath = o.optString("v2path", "/").ifBlank { "/" },
-                v2BypassLan = o.optBoolean("v2lan", true), vpnDns = o.optString("vdns")
+                v2BypassLan = o.optBoolean("v2lan", true), vpnDns = o.optString("vdns"),
+                v2ViaDns = o.optBoolean("v2dns", false)
             )
         }
     } catch (_: Exception) { emptyList() }
@@ -62,7 +63,7 @@ class SecureProfileStore(context: Context) {
             put("id",c.id); put("name",c.profileName); put("protocol",c.protocol.name); put("resolver",c.dnsResolver); put("nameserver",c.nameserver)
             put("key",c.dnsPublicKey); put("domain",c.tunnelDomain); put("host",c.sshHost); put("port",c.sshPort); put("username",c.sshUsername); put("password",c.sshPassword); put("draft",c.draft)
             put("kind",c.kind.name); put("v2proto",c.v2Protocol.name); put("v2net",c.v2Network.name); put("v2host",c.v2Host); put("v2port",c.v2Port)
-            put("v2uuid",c.v2Uuid); put("v2tls",c.v2Tls); put("v2sni",c.v2Sni); put("v2path",c.v2WsPath); put("v2lan",c.v2BypassLan); put("vdns",c.vpnDns)
+            put("v2uuid",c.v2Uuid); put("v2tls",c.v2Tls); put("v2sni",c.v2Sni); put("v2path",c.v2WsPath); put("v2lan",c.v2BypassLan); put("vdns",c.vpnDns); put("v2dns",c.v2ViaDns)
         }) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())

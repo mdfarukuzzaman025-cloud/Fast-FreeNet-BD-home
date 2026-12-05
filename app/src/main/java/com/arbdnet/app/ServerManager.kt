@@ -45,6 +45,13 @@ private fun exportJson(c: TunnelConfig, includeSecret: Boolean): String {
             put("path", c.v2WsPath)
             put("bypassLan", c.v2BypassLan)
             put("vpnDns", c.vpnDns)
+            put("viaDns", c.v2ViaDns)
+            if (c.v2ViaDns) {
+                put("resolver", c.dnsResolver)
+                put("nameserver", c.nameserver)
+                put("key", c.dnsPublicKey)
+                put("domain", c.tunnelDomain)
+            }
             if (includeSecret) put("uuid", c.v2Uuid)
         } else {
             put("protocol", c.protocol.name)
@@ -82,7 +89,12 @@ private fun parseImport(text: String): TunnelConfig? = try {
                 v2WsPath = o.optString("path", "/").ifBlank { "/" },
                 v2BypassLan = o.optBoolean("bypassLan", true),
                 vpnDns = o.optString("vpnDns"),
-                v2Uuid = o.optString("uuid")
+                v2Uuid = o.optString("uuid"),
+                v2ViaDns = o.optBoolean("viaDns", false),
+                dnsResolver = o.optString("resolver").ifBlank { "8.8.8.8" },
+                nameserver = o.optString("nameserver"),
+                dnsPublicKey = o.optString("key"),
+                tunnelDomain = o.optString("domain")
             )
         } else {
             TunnelConfig(
@@ -191,7 +203,7 @@ fun ServerManagerScreen(initial: List<TunnelConfig>, selectedId: String?, onSave
                                 Modifier.size(52.dp).clip(CircleShape).background(if (v2) Color(0xFFEDE9FE) else Color(0xFFE0E7FF)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (v2) Text("V2", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF6D28D9))
+                                if (v2) Text(if (p.v2ViaDns) "DNS" else "V2", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF6D28D9))
                                 else Text("▤", fontSize = 22.sp, color = Color(0xFF1D4ED8))
                             }
                             Spacer(Modifier.width(12.dp))
@@ -200,7 +212,7 @@ fun ServerManagerScreen(initial: List<TunnelConfig>, selectedId: String?, onSave
                                 Spacer(Modifier.height(3.dp))
                                 KindBadge(p)
                                 Spacer(Modifier.height(3.dp))
-                                if (v2) {
+                                if (v2 && !p.v2ViaDns) {
                                     Text("${p.v2Host}:${p.v2Port}", style = MaterialTheme.typography.bodySmall)
                                 } else {
                                     Text("Nameserver: ${p.nameserver} • via ${p.dnsResolver}", style = MaterialTheme.typography.bodySmall)
@@ -214,7 +226,7 @@ fun ServerManagerScreen(initial: List<TunnelConfig>, selectedId: String?, onSave
                                 DropdownMenu(expanded = menuFor == p.id, onDismissRequest = { menuFor = null }) {
                                     DropdownMenuItem(
                                         text = { Text("Export (.arbdnet)") },
-                                        onClick = { menuFor = null; exportSecret = false; exporting = p }
+                                        onClick = { menuFor = null; exportSecret = true; exporting = p }
                                     )
                                 }
                             }
@@ -272,8 +284,8 @@ fun ServerManagerScreen(initial: List<TunnelConfig>, selectedId: String?, onSave
                     Row(Modifier.clickable { exportSecret = !exportSecret }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = exportSecret, onCheckedChange = { exportSecret = it })
                         Text(
-                            if (target.kind == ProfileKind.V2RAY) "Include UUID / ID (written as plain text in the file)"
-                            else "Include SSH password (written as plain text in the file)"
+                            if (target.kind == ProfileKind.V2RAY) "Include UUID / ID so the config works after import (plain text in the file; keep the file private)"
+                            else "Include SSH password so the config works after import (plain text in the file; keep the file private)"
                         )
                     }
                 }
@@ -302,19 +314,21 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 @Composable
 private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () -> Unit, onConfirm: (TunnelConfig) -> Unit) {
     var name by remember(value.id) { mutableStateOf(value.profileName.takeIf { !(creating && it == "New Provider") } ?: "") }
-    var kind by remember(value.id) { mutableStateOf(value.kind) }
-    // SSH + SlowDNS
+    // Connection type: SlowDNS tunnel (SSH, VLESS or VMess inside it) or Direct V2Ray.
+    var viaDns by remember(value.id) { mutableStateOf(value.kind == ProfileKind.SLOWDNS_SSH || value.v2ViaDns) }
+    var payload by remember(value.id) { mutableStateOf(if (value.kind == ProfileKind.SLOWDNS_SSH) "SSH" else value.v2Protocol.name) }
+    // SlowDNS
     var protocol by remember(value.id) { mutableStateOf(value.protocol) }
     var resolver by remember(value.id) { mutableStateOf(value.dnsResolver) }
     var ns by remember(value.id) { mutableStateOf(value.nameserver) }
     var key by remember(value.id) { mutableStateOf(value.dnsPublicKey) }
     var domain by remember(value.id) { mutableStateOf(value.tunnelDomain) }
+    // SSH
     var host by remember(value.id) { mutableStateOf(value.sshHost) }
     var port by remember(value.id) { mutableStateOf(value.sshPort.toString()) }
     var username by remember(value.id) { mutableStateOf(value.sshUsername) }
     var password by remember(value.id) { mutableStateOf(value.sshPassword) }
     // V2Ray
-    var v2Protocol by remember(value.id) { mutableStateOf(value.v2Protocol) }
     var v2Network by remember(value.id) { mutableStateOf(value.v2Network) }
     var v2Host by remember(value.id) { mutableStateOf(value.v2Host) }
     var v2Port by remember(value.id) { mutableStateOf(value.v2Port.toString()) }
@@ -331,30 +345,36 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
         return if (t.startsWith("/")) t else "/$t"
     }
 
-    fun build(draft: Boolean) = value.copy(
-        profileName = name.trim().ifBlank { "Draft" },
-        kind = kind,
-        protocol = protocol,
-        dnsResolver = resolver.trim(),
-        nameserver = ns.trim(),
-        dnsPublicKey = key.trim(),
-        tunnelDomain = domain.trim(),
-        sshHost = host.trim(),
-        sshPort = port.toIntOrNull() ?: 0,
-        sshUsername = username.trim(),
-        sshPassword = password,
-        v2Protocol = v2Protocol,
-        v2Network = v2Network,
-        v2Host = v2Host.trim(),
-        v2Port = v2Port.toIntOrNull() ?: 0,
-        v2Uuid = v2Uuid.trim(),
-        v2Sni = v2Sni.trim(),
-        v2Tls = v2Tls,
-        v2WsPath = normalizedPath(),
-        v2BypassLan = v2Lan,
-        vpnDns = vpnDns.trim(),
-        draft = draft
-    )
+    fun build(draft: Boolean): TunnelConfig {
+        val isSsh = viaDns && payload == "SSH"
+        val nsTrim = ns.trim()
+        return value.copy(
+            profileName = name.trim().ifBlank { "Draft" },
+            kind = if (isSsh) ProfileKind.SLOWDNS_SSH else ProfileKind.V2RAY,
+            protocol = if (isSsh) protocol else SlowDnsProtocol.DNSTT,
+            dnsResolver = resolver.trim(),
+            nameserver = nsTrim,
+            dnsPublicKey = key.trim(),
+            // Tunnel zone defaults to the NS domain (what SlowDNS providers use).
+            tunnelDomain = if (viaDns) domain.trim().ifBlank { nsTrim } else domain.trim(),
+            sshHost = host.trim(),
+            sshPort = port.toIntOrNull() ?: 0,
+            sshUsername = username.trim(),
+            sshPassword = password,
+            v2Protocol = if (payload == "VMESS") V2Protocol.VMESS else V2Protocol.VLESS,
+            v2Network = v2Network,
+            v2Host = v2Host.trim(),
+            v2Port = v2Port.toIntOrNull() ?: 0,
+            v2Uuid = v2Uuid.trim(),
+            v2Sni = v2Sni.trim(),
+            v2Tls = v2Tls,
+            v2WsPath = normalizedPath(),
+            v2BypassLan = v2Lan,
+            vpnDns = vpnDns.trim(),
+            v2ViaDns = viaDns && !isSsh,
+            draft = draft
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -364,23 +384,52 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                 OutlinedTextField(name, { name = it }, label = { Text("Config name") }, singleLine = true)
                 Text("Connection type")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = kind == ProfileKind.SLOWDNS_SSH, onClick = { kind = ProfileKind.SLOWDNS_SSH }, label = { Text("SSH + SlowDNS") })
-                    FilterChip(selected = kind == ProfileKind.V2RAY, onClick = { kind = ProfileKind.V2RAY }, label = { Text("V2Ray") })
+                    FilterChip(selected = viaDns, onClick = { viaDns = true }, label = { Text("SlowDNS") })
+                    FilterChip(selected = !viaDns, onClick = { viaDns = false; if (payload == "SSH") payload = "VLESS" }, label = { Text("Direct V2Ray") })
                 }
-                if (kind == ProfileKind.V2RAY) {
-                    Text("Protocol")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = v2Protocol == V2Protocol.VLESS, onClick = { v2Protocol = V2Protocol.VLESS }, label = { Text("VLESS") })
-                        FilterChip(selected = v2Protocol == V2Protocol.VMESS, onClick = { v2Protocol = V2Protocol.VMESS }, label = { Text("VMess") })
+                Text(if (viaDns) "Inside the SlowDNS tunnel" else "Protocol")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = payload == "VLESS", onClick = { payload = "VLESS" }, label = { Text("VLESS") })
+                    FilterChip(selected = payload == "VMESS", onClick = { payload = "VMESS" }, label = { Text("VMess") })
+                    if (viaDns) FilterChip(selected = payload == "SSH", onClick = { payload = "SSH" }, label = { Text("SSH") })
+                }
+
+                if (viaDns) {
+                    Text("SlowDNS tunnel", fontWeight = FontWeight.SemiBold)
+                    if (payload == "SSH") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = protocol == SlowDnsProtocol.DNSTT, onClick = { protocol = SlowDnsProtocol.DNSTT }, label = { Text("DNSTT") })
+                            FilterChip(selected = protocol == SlowDnsProtocol.STANDARD_SLOWDNS, onClick = { protocol = SlowDnsProtocol.STANDARD_SLOWDNS }, label = { Text("Standard SlowDNS") })
+                        }
                     }
-                    Text("Transport")
+                    OutlinedTextField(resolver, { resolver = it }, label = { Text("DNS Resolver (e.g. 8.8.8.8)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(ns, { ns = it }, label = { Text("SlowDNS NS Domain") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(key, { key = it }, label = { Text("SlowDNS Public Key (64 hex)") }, minLines = 1, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(domain, { domain = it }, label = { Text("Tunnel zone (optional, default = NS domain)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (payload == "SSH" && protocol == SlowDnsProtocol.STANDARD_SLOWDNS) {
+                        Text("Standard SlowDNS needs the provider's matching protocol adapter. Saving a key here does not make it DNSTT-compatible.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+
+                if (payload == "SSH") {
+                    Text("SSH login", fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(host, { host = it }, label = { Text("SSH Host") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(port, { port = it }, label = { Text("SSH Port") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(username, { username = it }, label = { Text("SSH Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(password, { password = it }, label = { Text("SSH Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                } else {
+                    Text("V2Ray settings", fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = v2Network == V2Network.TCP, onClick = { v2Network = V2Network.TCP }, label = { Text("TCP") })
                         FilterChip(selected = v2Network == V2Network.WS, onClick = { v2Network = V2Network.WS }, label = { Text("WS") })
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(v2Host, { v2Host = it }, label = { Text("Server Host") }, singleLine = true, modifier = Modifier.weight(2f))
-                        OutlinedTextField(v2Port, { v2Port = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
+                    if (viaDns) {
+                        Text("Server Host / Port are not needed: V2Ray connects through the SlowDNS tunnel. SNI / Host below is only used for TLS or the WebSocket Host header.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(v2Host, { v2Host = it }, label = { Text("Server Host") }, singleLine = true, modifier = Modifier.weight(2f))
+                            OutlinedTextField(v2Port, { v2Port = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
                     }
                     OutlinedTextField(v2Uuid, { v2Uuid = it }, label = { Text("UUID / ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(v2Sni, { v2Sni = it }, label = { Text("SNI / Host (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -388,34 +437,9 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                     if (v2Network == V2Network.WS) {
                         OutlinedTextField(v2Path, { v2Path = it }, label = { Text("WebSocket path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
-                    OutlinedTextField(
-                        vpnDns, { vpnDns = it }, label = { Text("VPN DNS (optional, IPv4)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                    )
+                    OutlinedTextField(vpnDns, { vpnDns = it }, label = { Text("VPN DNS (optional, IPv4)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("Blank = fast built-in DNS (names are resolved by your server). Or enter e.g. 8.8.8.8 to use a real DNS server through the tunnel.", style = MaterialTheme.typography.bodySmall)
                     SwitchRow("Bypass LAN / private IPs", v2Lan) { v2Lan = it }
-                } else {
-                    Text("Protocol type")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = protocol == SlowDnsProtocol.DNSTT, onClick = { protocol = SlowDnsProtocol.DNSTT }, label = { Text("DNSTT") })
-                        FilterChip(selected = protocol == SlowDnsProtocol.STANDARD_SLOWDNS, onClick = { protocol = SlowDnsProtocol.STANDARD_SLOWDNS }, label = { Text("Standard SlowDNS") })
-                    }
-                    OutlinedTextField(resolver, { resolver = it }, label = { Text("DNS Resolver") }, singleLine = true)
-                    OutlinedTextField(ns, { ns = it }, label = { Text("Nameserver") }, singleLine = true)
-                    OutlinedTextField(
-                        key, { key = it },
-                        label = { Text(if (protocol == SlowDnsProtocol.DNSTT) "DNSTT Public Key" else "SlowDNS Public Key (provider value)") },
-                        minLines = 1
-                    )
-                    if (protocol == SlowDnsProtocol.DNSTT) {
-                        OutlinedTextField(domain, { domain = it }, label = { Text("DNSTT Tunnel Zone (provider value)") }, singleLine = true)
-                        Text("For SlowDNS providers the tunnel zone is normally the same as the Nameserver. Change it only if your provider gives a different zone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    } else {
-                        Text("Standard SlowDNS needs the provider's matching protocol adapter. Saving a key here does not make it DNSTT-compatible.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                    OutlinedTextField(host, { host = it }, label = { Text("SSH Host") }, singleLine = true)
-                    OutlinedTextField(port, { port = it }, label = { Text("SSH Port") }, singleLine = true)
-                    OutlinedTextField(username, { username = it }, label = { Text("SSH Username") }, singleLine = true)
-                    OutlinedTextField(password, { password = it }, label = { Text("SSH Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 }
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }

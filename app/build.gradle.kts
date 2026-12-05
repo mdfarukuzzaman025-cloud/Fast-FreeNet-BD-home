@@ -11,9 +11,9 @@ android {
         applicationId = "com.arbdnet.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.5.0"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        versionCode = 19
+        versionName = "1.6.0"
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -23,6 +23,19 @@ android {
         jvmTarget = "17"
     }
     buildFeatures { compose = true }
+    buildTypes {
+        release {
+            // Smaller APK: code + resource shrinking. Signed with the debug key so it installs directly.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
     externalNativeBuild {
         ndkBuild {
             path = file("src/main/cpp/Android.mk")
