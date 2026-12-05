@@ -65,6 +65,36 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" -o "$J/armeabi-v7a/libdnstt.so" .
           ls -l "$J"/*/libdnstt.so
 
+      - name: Build Xray-core (V2Ray engine) and check config schema
+        env:
+          # Pinned release. Bump on purpose, never track a moving branch.
+          XRAY_VERSION: v26.7.11
+        run: |
+          for i in 1 2 3; do
+            git clone --depth 1 --branch "$XRAY_VERSION" https://github.com/XTLS/Xray-core.git /tmp/xray && break
+            echo "clone failed, retry $i"; sleep 5
+          done
+          test -d /tmp/xray/main
+          echo "xray revision: $(git -C /tmp/xray rev-parse HEAD)"
+          J="$GITHUB_WORKSPACE/${{ steps.project.outputs.dir }}/app/src/main/jniLibs"
+          mkdir -p "$J/arm64-v8a" "$J/armeabi-v7a"
+          cd /tmp/xray
+          export CGO_ENABLED=0
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -buildid=" -o "$J/arm64-v8a/libxray.so" ./main
+          GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -buildid=" -o "$J/armeabi-v7a/libxray.so" ./main
+          ls -l "$J"/*/libxray.so
+          # Host build only to validate the JSON that app/.../XrayConfig.kt produces.
+          GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/xray-host ./main
+          /tmp/xray-host version
+          cat > /tmp/xray-vless-ws-tls.json <<'JSON'
+          {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"fingerprint":"chrome","serverName":"example.com","alpn":["http/1.1"]},"wsSettings":{"path":"/ws","headers":{"Host":"example.com"}}}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16"],"outboundTag":"direct"}]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300}}}}
+          JSON
+          cat > /tmp/xray-vmess-tcp.json <<'JSON'
+          {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vmess","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"alterId":0,"security":"auto"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300}}}}
+          JSON
+          /tmp/xray-host run -test -c /tmp/xray-vless-ws-tls.json
+          /tmp/xray-host run -test -c /tmp/xray-vmess-tcp.json
+
       - name: Fetch hev-socks5-tunnel source
         run: |
           D="$GITHUB_WORKSPACE/${{ steps.project.outputs.dir }}/app/src/main/cpp/hev-socks5-tunnel"
