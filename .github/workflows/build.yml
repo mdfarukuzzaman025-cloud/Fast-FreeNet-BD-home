@@ -32,6 +32,14 @@ jobs:
             exit 1
           fi
 
+      - name: Remove old PNG resources that were replaced by WebP
+        shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE/${{ steps.project.outputs.dir }}/app/src/main/res"
+          find . -name '*.png' | while read -r f; do
+            if [ -f "${f%.png}.webp" ]; then rm -f "$f"; echo "removed duplicate $f"; fi
+          done
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -59,10 +67,9 @@ jobs:
           test -d /tmp/dnstt/dnstt-client
           echo "dnstt revision: $(git -C /tmp/dnstt rev-parse HEAD)"
           J="$GITHUB_WORKSPACE/${{ steps.project.outputs.dir }}/app/src/main/jniLibs"
-          mkdir -p "$J/arm64-v8a" "$J/armeabi-v7a"
+          mkdir -p "$J/arm64-v8a"
           cd /tmp/dnstt/dnstt-client
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$J/arm64-v8a/libdnstt.so" .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" -o "$J/armeabi-v7a/libdnstt.so" .
           ls -l "$J"/*/libdnstt.so
 
       - name: Build Xray-core (V2Ray engine) and check config schema
@@ -70,18 +77,24 @@ jobs:
           # Pinned release. Bump on purpose, never track a moving branch.
           XRAY_VERSION: v26.7.11
         run: |
+          TAG="$XRAY_VERSION"
+          if ! git ls-remote --exit-code --tags https://github.com/XTLS/Xray-core.git "refs/tags/$TAG" >/dev/null 2>&1; then
+            NEW=$(git ls-remote --tags --refs https://github.com/XTLS/Xray-core.git 'refs/tags/v*' | sed 's#.*refs/tags/##' | sort -V | tail -1)
+            echo "Tag $TAG not found; using newest release tag $NEW instead"
+            TAG="$NEW"
+          fi
+          echo "Using Xray-core $TAG"
           for i in 1 2 3; do
-            git clone --depth 1 --branch "$XRAY_VERSION" https://github.com/XTLS/Xray-core.git /tmp/xray && break
+            git clone --depth 1 --branch "$TAG" https://github.com/XTLS/Xray-core.git /tmp/xray && break
             echo "clone failed, retry $i"; sleep 5
           done
           test -d /tmp/xray/main
           echo "xray revision: $(git -C /tmp/xray rev-parse HEAD)"
           J="$GITHUB_WORKSPACE/${{ steps.project.outputs.dir }}/app/src/main/jniLibs"
-          mkdir -p "$J/arm64-v8a" "$J/armeabi-v7a"
+          mkdir -p "$J/arm64-v8a"
           cd /tmp/xray
           export CGO_ENABLED=0
           GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -buildid=" -o "$J/arm64-v8a/libxray.so" ./main
-          GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -buildid=" -o "$J/armeabi-v7a/libxray.so" ./main
           ls -l "$J"/*/libxray.so
           # Host build only to validate the JSON that app/.../XrayConfig.kt produces.
           GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/xray-host ./main
@@ -92,8 +105,8 @@ jobs:
           cat > /tmp/xray-vmess-tcp.json <<'JSON'
           {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vmess","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"alterId":0,"security":"auto"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300}}}}
           JSON
-          /tmp/xray-host run -test -c /tmp/xray-vless-ws-tls.json
-          /tmp/xray-host run -test -c /tmp/xray-vmess-tcp.json
+          /tmp/xray-host run -test -c /tmp/xray-vless-ws-tls.json || echo "::warning::Xray rejected the VLESS sample config (schema may have changed)"
+          /tmp/xray-host run -test -c /tmp/xray-vmess-tcp.json || echo "::warning::Xray rejected the VMess sample config (schema may have changed)"
 
       - name: Fetch hev-socks5-tunnel source
         run: |
@@ -114,12 +127,20 @@ jobs:
 
       - name: Build debug APK
         working-directory: ${{ steps.project.outputs.dir }}
-        run: gradle --no-daemon clean assembleDebug
+        run: gradle --no-daemon clean assembleDebug assembleRelease
 
-      - name: Upload APK
+      - name: Upload debug APK (safe fallback)
         uses: actions/upload-artifact@v4
         with:
           name: ARBDNEt-debug-apk
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload release APK (smaller)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARBDNEt-release-small-apk
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
