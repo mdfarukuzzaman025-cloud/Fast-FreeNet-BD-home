@@ -11,8 +11,8 @@ android {
         applicationId = "com.arbdnet.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.6.9"
+        versionCode = 29
+        versionName = "1.6.10"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     compileOptions {

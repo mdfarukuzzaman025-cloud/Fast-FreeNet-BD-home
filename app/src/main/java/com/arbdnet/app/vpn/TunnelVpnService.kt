@@ -380,6 +380,9 @@ class TunnelVpnService : VpnService() {
 
     private fun showConnectedNotification() {
         val n = try {
+            // Creates the notification channel if it does not exist yet. startForeground() does not do that,
+            // and Android then kills the app with "Bad notification for startForeground: invalid channel".
+            notificationManager()
             val stopPi = PendingIntent.getService(
                 this, 1,
                 Intent(this, TunnelVpnService::class.java).setAction(ACTION_STOP),

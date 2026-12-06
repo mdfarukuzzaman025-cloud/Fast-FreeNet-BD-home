@@ -538,7 +538,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 }
                 OutlinedButton(onClick = { settings.resetUsage(); usageReset++ }) { Text("Reset data counter") }
                 Text("Changes apply from the next connection.", color = Muted, fontSize = 12.sp)
-                Text("ARBDNEt VPN • Version 1.6.9", color = Muted, fontSize = 12.sp)
+                Text("ARBDNEt VPN • Version 1.6.10", color = Muted, fontSize = 12.sp)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }

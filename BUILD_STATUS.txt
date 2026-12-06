@@ -182,3 +182,8 @@ Goal: speed that stays steady for hours (it used to be fast at first, then fall 
 - dnstt processes get GOMEMLIMIT=40MiB when more than 2 tunnels run (memory stays steadier).
 - CI: DNSTT_POLL_LIMIT default back to 16 (= stock) because more queries per second can make a resolver rate-limit.
 Unverified: compile; that Xray accepts the probe inbounds; whether the 4 s probe load is acceptable on a very slow link; real effect.
+
+--- v1.6.10 (NOT yet built or tested on a phone) ---
+Fixed crash "RemoteServiceException: Bad notification for startForeground" right after connecting (introduced in v1.6.7):
+startForeground() was called before the notification channel existed (the channel used to be created only by notify()).
+showConnectedNotification() now calls notificationManager() first, which creates the channel.
