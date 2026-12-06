@@ -51,6 +51,11 @@ jobs:
           go-version: 'stable'
 
       - name: Build DNSTT client for Android
+        env:
+          # More DNS queries in flight per tunnel = more downstream speed (the server can only answer queries),
+          # but a resolver may rate-limit you when it gets too many, and speed then drops after a while.
+          # 16 = stock dnstt (no change). Raise to 24 or 32 only once the connection is steady.
+          DNSTT_POLL_LIMIT: "16"
         run: |
           for i in 1 2 3; do
             git clone https://www.bamsoftware.com/git/dnstt.git /tmp/dnstt && break
@@ -61,7 +66,21 @@ jobs:
           J="$GITHUB_WORKSPACE/${{ steps.project.outputs.dir }}/app/src/main/jniLibs"
           mkdir -p "$J/arm64-v8a"
           cd /tmp/dnstt/dnstt-client
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$J/arm64-v8a/libdnstt.so" .
+          # Best-effort speed tuning: change the poll limit constant if it is where expected.
+          echo "--- pollLimit before:"; grep -rn "pollLimit" --include=*.go . | head -20 || true
+          PAT='^[[:space:]]*pollLimit[[:space:]]*=[[:space:]]*[0-9]+'
+          if grep -rqE "$PAT" --include=*.go .; then
+            grep -rlE "$PAT" --include=*.go . | xargs sed -i -E "s/^([[:space:]]*pollLimit[[:space:]]*=[[:space:]]*)[0-9]+/\\1${DNSTT_POLL_LIMIT}/"
+            echo "--- pollLimit after:"; grep -rn "pollLimit" --include=*.go . | head -20 || true
+          else
+            echo "::warning::pollLimit not found in the dnstt source; building stock dnstt (no speed tuning)."
+          fi
+          build_dnstt() { CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$J/arm64-v8a/libdnstt.so" .; }
+          build_dnstt || {
+            echo "::warning::Tuned DNSTT did not build; falling back to stock dnstt."
+            git -C /tmp/dnstt checkout -- .
+            build_dnstt
+          }
           ls -l "$J"/*/libdnstt.so
 
       - name: Build Xray-core (V2Ray engine) and check config schema
@@ -92,13 +111,13 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/xray-host ./main
           /tmp/xray-host version
           cat > /tmp/xray-vless-ws-tls.json <<'JSON'
-          {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"fingerprint":"chrome","serverName":"example.com","alpn":["http/1.1"]},"wsSettings":{"path":"/ws","headers":{"Host":"example.com"}}}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"},{"type":"field","ip":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16"],"outboundTag":"direct"}]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300}}}}
+          {"log":{"loglevel":"warning","access":"none"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"sockopt":{"tcpNoDelay":true,"tcpKeepAliveIdle":30,"tcpKeepAliveInterval":15},"network":"ws","security":"tls","tlsSettings":{"fingerprint":"chrome","serverName":"example.com","alpn":["http/1.1"]},"wsSettings":{"path":"/ws","headers":{"Host":"example.com"}}}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"},{"type":"field","ip":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16"],"outboundTag":"direct"}]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300,"bufferSize":128}}}}
           JSON
           cat > /tmp/xray-vmess-tcp.json <<'JSON'
-          {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vmess","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"alterId":0,"security":"auto"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"}]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300}}}}
+          {"log":{"loglevel":"warning","access":"none"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vmess","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"alterId":0,"security":"auto"}]}]},"streamSettings":{"sockopt":{"tcpNoDelay":true,"tcpKeepAliveIdle":30,"tcpKeepAliveInterval":15},"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"}]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300,"bufferSize":128}}}}
           JSON
           cat > /tmp/xray-multi-dns.json <<'JSON'
-          {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy-0","protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":41100,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"proxy-1","protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":41101,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"},{"type":"field","network":"tcp,udp","balancerTag":"dns-bal"}],"balancers":[{"tag":"dns-bal","selector":["proxy-"],"strategy":{"type":"roundRobin"}}]},"policy":{"levels":{"0":{"handshake":30,"connIdle":300}}}}
+          {"log":{"loglevel":"warning","access":"none"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy-0","protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":41100,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"sockopt":{"tcpNoDelay":true,"tcpKeepAliveIdle":30,"tcpKeepAliveInterval":15},"network":"tcp","security":"none"}},{"tag":"proxy-1","protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":41101,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"sockopt":{"tcpNoDelay":true,"tcpKeepAliveIdle":30,"tcpKeepAliveInterval":15},"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"},{"type":"field","network":"tcp,udp","balancerTag":"dns-bal"}],"balancers":[{"tag":"dns-bal","selector":["proxy-"],"strategy":{"type":"roundRobin"}}]},"policy":{"levels":{"0":{"handshake":30,"connIdle":300,"bufferSize":128}}}}
           JSON
           /tmp/xray-host run -test -c /tmp/xray-vless-ws-tls.json || echo "::warning::Xray rejected the VLESS sample config (schema may have changed)"
           /tmp/xray-host run -test -c /tmp/xray-vmess-tcp.json || echo "::warning::Xray rejected the VMess sample config (schema may have changed)"
