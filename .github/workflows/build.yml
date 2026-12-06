@@ -97,8 +97,12 @@ jobs:
           cat > /tmp/xray-vmess-tcp.json <<'JSON'
           {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy","protocol":"vmess","settings":{"vnext":[{"address":"203.0.113.10","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"alterId":0,"security":"auto"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"}]},"policy":{"levels":{"0":{"handshake":8,"connIdle":300}}}}
           JSON
+          cat > /tmp/xray-multi-dns.json <<'JSON'
+          {"log":{"loglevel":"warning"},"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":41080,"protocol":"socks","settings":{"auth":"noauth","udp":true,"ip":"127.0.0.1"}}],"outbounds":[{"tag":"proxy-0","protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":41100,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"proxy-1","protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":41101,"users":[{"id":"11111111-2222-3333-4444-555555555555","level":0,"encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"direct","protocol":"freedom","settings":{}},{"tag":"block","protocol":"blackhole","settings":{}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","network":"udp","port":"443","outboundTag":"block"},{"type":"field","network":"tcp,udp","balancerTag":"dns-bal"}],"balancers":[{"tag":"dns-bal","selector":["proxy-"],"strategy":{"type":"roundRobin"}}]},"policy":{"levels":{"0":{"handshake":30,"connIdle":300}}}}
+          JSON
           /tmp/xray-host run -test -c /tmp/xray-vless-ws-tls.json || echo "::warning::Xray rejected the VLESS sample config (schema may have changed)"
           /tmp/xray-host run -test -c /tmp/xray-vmess-tcp.json || echo "::warning::Xray rejected the VMess sample config (schema may have changed)"
+          /tmp/xray-host run -test -c /tmp/xray-multi-dns.json || echo "::warning::Xray rejected the multi-tunnel (balancer) sample config (schema may have changed)"
 
       - name: Fetch hev-socks5-tunnel source
         run: |
