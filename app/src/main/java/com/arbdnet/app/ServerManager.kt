@@ -28,6 +28,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arbdnet.app.data.*
+import com.arbdnet.app.vpn.ResolverScanner
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
@@ -440,6 +442,10 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
     var v2Mux by remember(value.id) { mutableStateOf(init.mux) }
     var extraResolvers by remember(value.id) { mutableStateOf(init.extraResolvers) }
     var tunnels by remember(value.id) { mutableStateOf(init.tunnels) }
+    var scanning by remember(value.id) { mutableStateOf(false) }
+    var scanInfo by remember(value.id) { mutableStateOf("") }
+    val scanCtx = LocalContext.current
+    val scanScope = rememberCoroutineScope()
     var error by remember(value.id) { mutableStateOf("") }
 
     fun load(c: TunnelConfig, isNew: Boolean) {
@@ -577,6 +583,39 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                                     "More tunnels can be faster, but use more battery and RAM, and a slow or blocked resolver slows its share of connections. Start with 4 to 8.",
                                 fontSize = 12.sp, color = Color(0xFF596273)
                             )
+                        }
+                        OutlinedButton(
+                            enabled = !scanning,
+                            onClick = {
+                                val dom = domain.trim().ifBlank { ns.trim() }
+                                if (dom.isBlank()) {
+                                    scanInfo = "Enter the SlowDNS NS domain first."
+                                } else {
+                                    scanning = true
+                                    scanInfo = "Scanning resolvers, about 20 to 30 seconds..."
+                                    val mine = listOf(resolver) + extraResolvers.split('\n', ',', ';', ' ', '\t')
+                                    val wanted = if (isSsh) 1 else (tunnels.trim().toIntOrNull() ?: 1).coerceIn(1, 8)
+                                    scanScope.launch {
+                                        val res = ResolverScanner.scan(scanCtx, dom, mine)
+                                        val good = res.filter { it.isGood }
+                                        if (good.isEmpty()) {
+                                            scanInfo = "No resolver answered for $dom. Check the NS domain and your internet connection."
+                                        } else {
+                                            val pick = good.take(wanted)
+                                            resolver = pick[0].resolver
+                                            if (!isSsh) extraResolvers = pick.drop(1).joinToString("\n") { it.resolver }
+                                            scanInfo = "Best resolvers (filled in above):\n" +
+                                                good.take(8).joinToString("\n") { r ->
+                                                    "${r.resolver}  ${r.medianMs} ms  (${r.ok}/${r.sent}, ${r.source})"
+                                                }
+                                        }
+                                        scanning = false
+                                    }
+                                }
+                            }
+                        ) { Text(if (scanning) "Scanning..." else "Scan & pick best resolvers") }
+                        if (scanInfo.isNotBlank()) {
+                            Text(scanInfo, fontSize = 12.sp, color = Color(0xFF596273))
                         }
                         if (showZone) {
                             Field("Tunnel zone (optional, default = NS domain)", domain) { domain = it }

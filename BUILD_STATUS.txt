@@ -135,3 +135,11 @@ SSH + SlowDNS still uses a single tunnel. Saved/exported profiles carry the new 
 CI: added a multi-tunnel (balancer) sample config to the `xray run -test` step.
 Unverified: compile; Xray accepting the balancer config (CI test will warn); real speed gain; RAM/battery with many tunnels.
 Known limit: a bad/blocked resolver is not detected, so its share of connections stalls (no health check yet).
+
+--- v1.6.5 (NOT yet built or tested on a phone) ---
+Added: "Scan & pick best resolvers" button in the SlowDNS editor (ResolverScanner.kt). It sends 5 TXT queries per resolver
+for random names under the tunnel domain, over your own list + the phone's operator DNS + ~26 public resolvers, then fills
+the best ones into "DNS Resolver" / "Extra resolvers" (as many as the tunnel count, max 8; SSH profiles get 1).
+Needs the NS domain filled in first. New permission: ACCESS_NETWORK_STATE (to read the phone's own DNS servers).
+Unverified: compile; whether a fast scan result always means a fast tunnel (it measures resolver -> provider NS reachability
+and delay, not real DNSTT throughput).

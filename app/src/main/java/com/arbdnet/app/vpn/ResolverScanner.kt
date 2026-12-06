@@ -1,0 +1,136 @@
+package com.arbdnet.app.vpn
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.security.SecureRandom
+
+/**
+ * Measures which DNS resolvers work well for a DNSTT tunnel domain.
+ *
+ * For each resolver it sends a few TXT queries for random names under the tunnel domain. The
+ * resolver has to reach the provider's name server to answer, which is exactly the path DNSTT
+ * uses, so the time it takes is a good (not perfect) sign of tunnel speed.
+ * Run it with the VPN off or on: this app's own sockets never go through the VPN.
+ */
+object ResolverScanner {
+    private const val QUERIES = 5
+    private const val TIMEOUT_MS = 2000
+    private const val PARALLEL = 12
+    private val rnd = SecureRandom()
+
+    /** Well-known public resolvers (plain UDP 53). */
+    val PUBLIC = listOf(
+        "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112",
+        "208.67.222.222", "208.67.220.220", "94.140.14.14", "94.140.15.15",
+        "185.228.168.9", "185.228.169.9", "76.76.2.0", "76.76.10.0",
+        "8.26.56.26", "8.20.247.20", "4.2.2.1", "4.2.2.2", "64.6.64.6", "64.6.65.6",
+        "77.88.8.8", "77.88.8.1", "84.200.69.80", "84.200.70.40", "156.154.70.1", "156.154.71.1"
+    )
+
+    data class Result(val resolver: String, val source: String, val ok: Int, val sent: Int, val medianMs: Long) {
+        /** At least 3 of 5 queries answered. */
+        val isGood: Boolean get() = ok * 5 >= sent * 3
+    }
+
+    /** DNS servers of the phone's own (mobile or Wi-Fi) networks, i.e. the operator DNS. VPN networks are skipped. */
+    fun phoneDns(ctx: Context): List<String> = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val out = LinkedHashSet<String>()
+        @Suppress("DEPRECATION")
+        for (n in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(n) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val lp = cm.getLinkProperties(n) ?: continue
+            for (a in lp.dnsServers) if (a is Inet4Address) a.hostAddress?.let { out.add(it) }
+        }
+        out.toList()
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    private fun norm(r: String) = r.trim().removeSuffix(":53")
+
+    suspend fun scan(ctx: Context, domain: String, mine: List<String>): List<Result> = withContext(Dispatchers.IO) {
+        val cands = LinkedHashMap<String, String>() // resolver -> where it came from
+        mine.map { norm(it) }.filter { it.isNotEmpty() }.forEach { cands.putIfAbsent(it, "yours") }
+        phoneDns(ctx).forEach { cands.putIfAbsent(it, "phone") }
+        PUBLIC.forEach { cands.putIfAbsent(it, "public") }
+        val sem = Semaphore(PARALLEL)
+        val results = coroutineScope {
+            cands.map { (r, src) -> async { sem.withPermit { probe(r, src, domain.trim().trim('.')) } } }.awaitAll()
+        }
+        results.sortedWith(compareByDescending<Result> { it.isGood }.thenByDescending { it.ok }.thenBy { it.medianMs })
+    }
+
+    private fun probe(resolver: String, source: String, domain: String): Result {
+        val host = resolver.substringBefore(":")
+        val port = if (resolver.contains(":")) resolver.substringAfter(":").toIntOrNull() ?: 53 else 53
+        val times = ArrayList<Long>()
+        try {
+            val addr = InetAddress.getByName(host)
+            DatagramSocket().use { s ->
+                s.soTimeout = TIMEOUT_MS
+                s.connect(addr, port)
+                val buf = ByteArray(4096)
+                for (i in 0 until QUERIES) {
+                    val id = rnd.nextInt(65536)
+                    val name = randomLabel() + "." + domain
+                    val q = buildQuery(id, name)
+                    try {
+                        val t0 = SystemClock.elapsedRealtime()
+                        s.send(DatagramPacket(q, q.size))
+                        val p = DatagramPacket(buf, buf.size)
+                        s.receive(p)
+                        val ms = SystemClock.elapsedRealtime() - t0
+                        if (p.length >= 12) {
+                            val rid = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)
+                            val isReply = (buf[2].toInt() and 0x80) != 0
+                            val rcode = buf[3].toInt() and 0x0F
+                            // NOERROR / FORMERR / NXDOMAIN all mean the resolver got an answer from the
+                            // provider; SERVFAIL and REFUSED mean it could not reach or would not ask.
+                            if (rid == id && isReply && (rcode == 0 || rcode == 1 || rcode == 3)) times.add(ms)
+                        }
+                    } catch (_: Exception) { /* timeout or error: counts as a failed query */ }
+                }
+            }
+        } catch (_: Exception) { }
+        times.sort()
+        val median = if (times.isEmpty()) Long.MAX_VALUE else times[times.size / 2]
+        return Result(resolver, source, times.size, QUERIES, median)
+    }
+
+    private fun randomLabel(): String {
+        val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+        return buildString { repeat(10) { append(chars[rnd.nextInt(chars.length)]) } }
+    }
+
+    /** DNS query: one TXT question for [name], with an EDNS0 option like DNSTT clients send. */
+    private fun buildQuery(id: Int, name: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun w16(v: Int) { out.write((v shr 8) and 0xFF); out.write(v and 0xFF) }
+        w16(id); w16(0x0100); w16(1); w16(0); w16(0); w16(1)
+        for (label in name.split('.')) {
+            if (label.isEmpty()) continue
+            val b = label.toByteArray(Charsets.US_ASCII)
+            out.write(b.size); out.write(b)
+        }
+        out.write(0); w16(16); w16(1)           // end of name, type TXT, class IN
+        out.write(0); w16(41); w16(4096)        // OPT record, UDP payload size 4096
+        w16(0); w16(0); w16(0)                  // extended rcode/flags (TTL) and empty RDATA
+        return out.toByteArray()
+    }
+}
