@@ -141,7 +141,13 @@ private fun KindBadge(p: TunnelConfig) {
 }
 
 @Composable
-fun ServerManagerScreen(initial: List<TunnelConfig>, selectedId: String?, onSave: (List<TunnelConfig>) -> Unit, onSelect: (TunnelConfig) -> Unit) {
+fun ServerManagerScreen(
+    initial: List<TunnelConfig>,
+    selectedId: String?,
+    onSave: (List<TunnelConfig>) -> Unit,
+    onSelect: (TunnelConfig) -> Unit,
+    onPick: (TunnelConfig) -> Unit = {}
+) {
     val context = LocalContext.current
     val profiles = remember { mutableStateListOf<TunnelConfig>().apply { addAll(initial) } }
     var editing by remember { mutableStateOf<TunnelConfig?>(null) }
@@ -265,6 +271,8 @@ fun ServerManagerScreen(initial: List<TunnelConfig>, selectedId: String?, onSave
                 if (i >= 0) profiles[i] = updated
             }
             onSave(profiles.toList())
+            // A saved, complete server becomes the selected one (no need to export just to select it).
+            if (!updated.draft) onPick(updated)
             editing = null
             if (exportAfter) { exportSecret = true; exporting = updated }
         }
@@ -586,7 +594,11 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
-                            onClick = { onConfirm(build(draft = true), false) },
+                            onClick = {
+                                // A complete config is saved as a normal (selectable) server; only an incomplete one stays a draft.
+                                val c = build(draft = false)
+                                onConfirm(c.copy(draft = c.validate().isNotEmpty()), false)
+                            },
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) { Text("Save Draft", color = Crimson, fontWeight = FontWeight.SemiBold) }
                         Button(

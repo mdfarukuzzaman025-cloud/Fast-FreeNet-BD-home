@@ -71,6 +71,10 @@ object XrayConfig {
             .put("settings", JSONObject().put("auth", "noauth").put("udp", true).put("ip", "127.0.0.1"))
 
         val rules = JSONArray()
+        // Block QUIC (UDP 443): over a slow DNS tunnel it only stalls; apps then fall back to TCP at once.
+        rules.put(
+            JSONObject().put("type", "field").put("network", "udp").put("port", "443").put("outboundTag", "block")
+        )
         if (cfg.v2BypassLan) {
             rules.put(
                 JSONObject().put("type", "field").put("ip", JSONArray(LAN)).put("outboundTag", "direct")

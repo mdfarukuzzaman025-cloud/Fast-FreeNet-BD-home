@@ -118,6 +118,13 @@ private fun speedText(bytesPerSec: Long): String = when {
     else -> "$bytesPerSec B/s"
 }
 
+private fun bytesText(b: Long): String = when {
+    b >= 1_073_741_824L -> String.format(Locale.US, "%.2f GB", b / 1_073_741_824.0)
+    b >= 1_048_576L -> String.format(Locale.US, "%.1f MB", b / 1_048_576.0)
+    b >= 1024L -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+    else -> "$b B"
+}
+
 private fun elapsedText(sec: Long): String =
     String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
 
@@ -153,6 +160,15 @@ private fun ARBDNetApp(activity: MainActivity) {
     // Live speed (bytes relayed through the SSH tunnel per second) and connection timer.
     var rxSpeed by remember { mutableStateOf(0L) }
     var txSpeed by remember { mutableStateOf(0L) }
+    // Data used: this connection and the saved lifetime total.
+    var sessionUsage by remember { mutableStateOf(0L to 0L) }
+    var totalUsage by remember { mutableStateOf(settings.totalRx to settings.totalTx) }
+    var usageVersion by remember { mutableStateOf(0) }
+    fun refreshUsage() {
+        val (ur, ut) = TrafficCounter.unsaved()
+        totalUsage = (settings.totalRx + ur.coerceAtLeast(0)) to (settings.totalTx + ut.coerceAtLeast(0))
+        sessionUsage = TrafficCounter.rx.get() to TrafficCounter.tx.get()
+    }
     LaunchedEffect(status) {
         if (status == "Connected") {
             while (true) {
@@ -167,6 +183,7 @@ private fun ARBDNetApp(activity: MainActivity) {
                     val t = TrafficCounter.tx.get()
                     rxSpeed = r - lastRx
                     txSpeed = t - lastTx
+                    refreshUsage()
                     lastRx = r
                     lastTx = t
                 }
@@ -174,8 +191,11 @@ private fun ARBDNetApp(activity: MainActivity) {
         } else {
             rxSpeed = 0L
             txSpeed = 0L
+            sessionUsage = 0L to 0L
+            totalUsage = settings.totalRx to settings.totalTx
         }
     }
+    LaunchedEffect(usageVersion, tab) { totalUsage = settings.totalRx to settings.totalTx }
     var elapsedSec by remember { mutableStateOf(0L) }
     LaunchedEffect(connectedAt) {
         if (connectedAt == 0L) {
@@ -261,6 +281,8 @@ private fun ARBDNetApp(activity: MainActivity) {
                 running = running,
                 rxSpeed = rxSpeed,
                 txSpeed = txSpeed,
+                sessionUsage = sessionUsage,
+                totalUsage = totalUsage,
                 elapsedSec = elapsedSec,
                 onStart = {
                     val cfg = profiles.firstOrNull { it.id == selectedProfileId }
@@ -295,7 +317,8 @@ private fun ARBDNetApp(activity: MainActivity) {
                         selectedServer = current.profileName
                     }
                 },
-                onSelect = { chosen -> choose(chosen); tab = "Home" }
+                onSelect = { chosen -> choose(chosen); tab = "Home" },
+                onPick = { chosen -> choose(chosen) }
             )
             "Logs" -> {
                 Column(Modifier.fillMaxSize().padding(padding).padding(20.dp)) {
@@ -379,6 +402,11 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                         FilterChip(selected = keep == v, onClick = { keep = v; settings.keepAliveSec = v }, label = { Text("$v") })
                     }
                 }
+                var usageReset by remember { mutableStateOf(0) }
+                key(usageReset) {
+                    Text("Data used: ${bytesText(settings.totalRx + settings.totalTx)} (↓ ${bytesText(settings.totalRx)}  ↑ ${bytesText(settings.totalTx)})", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(onClick = { settings.resetUsage(); usageReset++ }) { Text("Reset data counter") }
                 Text("Changes apply from the next connection.", color = Muted, fontSize = 12.sp)
                 Text("ARBDNEt VPN • Version 1.4.0", color = Muted, fontSize = 12.sp)
             }
@@ -395,6 +423,8 @@ private fun HomeScreen(
     running: Boolean,
     rxSpeed: Long,
     txSpeed: Long,
+    sessionUsage: Pair<Long, Long>,
+    totalUsage: Pair<Long, Long>,
     elapsedSec: Long,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -470,8 +500,20 @@ private fun HomeScreen(
                     SpeedBox("↓ Download", speedText(rxSpeed))
                     SpeedBox("↑ Upload", speedText(txSpeed))
                 }
+                if (connected) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "This session: ↓ ${bytesText(sessionUsage.first)}  ↑ ${bytesText(sessionUsage.second)}",
+                        fontSize = 13.sp, color = Muted
+                    )
+                }
             }
         }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Total used: ${bytesText(totalUsage.first + totalUsage.second)}  (↓ ${bytesText(totalUsage.first)}  ↑ ${bytesText(totalUsage.second)})",
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink
+        )
         Spacer(Modifier.height(18.dp))
         Card(
             Modifier.fillMaxWidth().clickable(onClick = onChooseServer),

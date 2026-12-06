@@ -116,3 +116,12 @@ DoH/DoT resolver option, IPv6 leak, release signing.
 SlowDNS + VLESS/VMess form now shows Server Host and Port (optional) like the reference. Server Host is the default
 SNI / WebSocket Host; Port is only saved with the config (the DNS tunnel decides where traffic goes).
 TLS check accepts a Server Host name as the SNI source.
+
+--- v1.6.3 (NOT yet built or tested on a phone) ---
+Fixed: "Save Draft" on a complete config now saves it as a normal server (draft only if fields are missing) and selects it,
+so you no longer need Save & Export just to be able to connect.
+Added: data usage. Home shows this session and the total used; the total is saved (SettingsStore) every monitor tick and on
+disconnect, and survives restarts. Settings has "Reset data counter". Counters are baselined per session.
+Added: QUIC (UDP 443) is blocked in the Xray routing so apps fall back to TCP (much better over a SlowDNS tunnel).
+CI sample configs updated to match XrayConfig.kt.
+Unverified: compile, whether hev stats reset between runs (baseline handles both cases).

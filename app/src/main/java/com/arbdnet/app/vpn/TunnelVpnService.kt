@@ -215,6 +215,7 @@ class TunnelVpnService : VpnService() {
                 // V2Ray profiles check less often (battery); SSH profiles keep the original 4 s.
                 delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
                 if (stopping) break
+                TrafficCounter.commit(SettingsStore(applicationContext))
                 if (!engineHealthy()) {
                     handleTunnelLost("Tunnel dropped (SSH or DNSTT ended).")
                     break
@@ -255,6 +256,10 @@ class TunnelVpnService : VpnService() {
             var lastRx = 0L
             var stallSince = 0L
             var txAtStall = 0L
+            // hev counters may carry over from an earlier run: count only what is new in this session.
+            val b0 = Tun2Socks.stats()
+            val baseTx = if (b0 != null && b0.size >= 4) b0[1] else 0L
+            val baseRx = if (b0 != null && b0.size >= 4) b0[3] else 0L
             while (true) {
                 if (TrafficCounter.visible.value) {
                     delay(1000)
@@ -265,8 +270,8 @@ class TunnelVpnService : VpnService() {
                 if (stopping) break
                 val st = Tun2Socks.stats() ?: continue
                 if (st.size < 4) continue
-                val tx = st[1]
-                val rx = st[3]
+                val tx = (st[1] - baseTx).coerceAtLeast(0L)
+                val rx = (st[3] - baseRx).coerceAtLeast(0L)
                 TrafficCounter.tx.set(tx)
                 TrafficCounter.rx.set(rx)
                 val now = SystemClock.elapsedRealtime()
@@ -300,6 +305,7 @@ class TunnelVpnService : VpnService() {
         scope.launch {
             try {
                 appendLog("Stopping VPN...")
+                try { TrafficCounter.commit(SettingsStore(applicationContext)) } catch (_: Throwable) { }
                 monitor?.cancel()
                 monitor = null
                 statsJob?.cancel()
