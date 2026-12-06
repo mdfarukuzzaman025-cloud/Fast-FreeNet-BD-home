@@ -53,6 +53,8 @@ private fun exportJson(c: TunnelConfig, includeSecret: Boolean): String {
             put("viaDns", c.v2ViaDns)
             put("mux", c.v2Mux)
             if (c.v2ViaDns) {
+                put("resolvers", c.dnsResolvers)
+                put("tunnels", c.dnsTunnels)
                 put("resolver", c.dnsResolver)
                 put("nameserver", c.nameserver)
                 put("key", c.dnsPublicKey)
@@ -98,6 +100,8 @@ private fun parseImport(text: String): TunnelConfig? = try {
                 v2Uuid = o.optString("uuid"),
                 v2ViaDns = o.optBoolean("viaDns", false),
                 v2Mux = o.optBoolean("mux", false),
+                dnsResolvers = o.optString("resolvers"),
+                dnsTunnels = o.optInt("tunnels", 1).coerceIn(1, 32),
                 note = o.optString("note"),
                 dnsResolver = o.optString("resolver").ifBlank { "8.8.8.8" },
                 nameserver = o.optString("nameserver"),
@@ -367,7 +371,8 @@ private class EditorInit(
     val protocol: SlowDnsProtocol, val resolver: String, val ns: String, val key: String, val domain: String,
     val showZone: Boolean, val sshHost: String, val sshPort: String, val sshUser: String, val sshPass: String,
     val network: V2Network, val v2Host: String, val v2Port: String, val uuid: String, val sni: String,
-    val tls: Boolean, val path: String, val lan: Boolean, val vpnDns: String, val mux: Boolean
+    val tls: Boolean, val path: String, val lan: Boolean, val vpnDns: String, val mux: Boolean,
+    val extraResolvers: String, val tunnels: String
 )
 
 private fun editorInit(c: TunnelConfig, isNew: Boolean) = EditorInit(
@@ -395,7 +400,9 @@ private fun editorInit(c: TunnelConfig, isNew: Boolean) = EditorInit(
     path = c.v2WsPath,
     lan = c.v2BypassLan,
     vpnDns = c.vpnDns,
-    mux = c.v2Mux
+    mux = c.v2Mux,
+    extraResolvers = c.dnsResolvers,
+    tunnels = c.dnsTunnels.toString()
 )
 
 /**
@@ -431,6 +438,8 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
     var v2Lan by remember(value.id) { mutableStateOf(init.lan) }
     var vpnDns by remember(value.id) { mutableStateOf(init.vpnDns) }
     var v2Mux by remember(value.id) { mutableStateOf(init.mux) }
+    var extraResolvers by remember(value.id) { mutableStateOf(init.extraResolvers) }
+    var tunnels by remember(value.id) { mutableStateOf(init.tunnels) }
     var error by remember(value.id) { mutableStateOf("") }
 
     fun load(c: TunnelConfig, isNew: Boolean) {
@@ -439,7 +448,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
         resolver = i.resolver; ns = i.ns; key = i.key; domain = i.domain; showZone = i.showZone
         host = i.sshHost; port = i.sshPort; username = i.sshUser; password = i.sshPass
         v2Network = i.network; v2Host = i.v2Host; v2Port = i.v2Port; v2Uuid = i.uuid; v2Sni = i.sni
-        v2Tls = i.tls; v2Path = i.path; v2Lan = i.lan; vpnDns = i.vpnDns; v2Mux = i.mux; error = ""
+        v2Tls = i.tls; v2Path = i.path; v2Lan = i.lan; vpnDns = i.vpnDns; v2Mux = i.mux; extraResolvers = i.extraResolvers; tunnels = i.tunnels; error = ""
     }
 
     fun normalizedPath(): String {
@@ -477,6 +486,8 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
             vpnDns = vpnDns.trim(),
             v2ViaDns = viaDns && !isSsh,
             v2Mux = v2Mux,
+            dnsResolvers = extraResolvers.trim(),
+            dnsTunnels = tunnels.trim().toIntOrNull() ?: 0,
             draft = draft
         )
     }
@@ -558,6 +569,15 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                         Field("SlowDNS NS Domain", ns) { ns = it }
                         Field("SlowDNS Public Key (64 hex)", key, singleLine = false) { key = it }
                         Field("DNS Resolver (e.g. 8.8.8.8)", resolver) { resolver = it }
+                        if (!isSsh) {
+                            Field("Extra resolvers (optional, one per line)", extraResolvers, singleLine = false) { extraResolvers = it }
+                            Field("Parallel tunnels (1-32)", tunnels) { tunnels = it }
+                            Text(
+                                "Each tunnel is a separate DNSTT connection; connections are shared round-robin between them. Tunnels use the resolvers in turn. " +
+                                    "More tunnels can be faster, but use more battery and RAM, and a slow or blocked resolver slows its share of connections. Start with 4 to 8.",
+                                fontSize = 12.sp, color = Color(0xFF596273)
+                            )
+                        }
                         if (showZone) {
                             Field("Tunnel zone (optional, default = NS domain)", domain) { domain = it }
                         } else {

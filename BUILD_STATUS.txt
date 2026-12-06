@@ -125,3 +125,13 @@ disconnect, and survives restarts. Settings has "Reset data counter". Counters a
 Added: QUIC (UDP 443) is blocked in the Xray routing so apps fall back to TCP (much better over a SlowDNS tunnel).
 CI sample configs updated to match XrayConfig.kt.
 Unverified: compile, whether hev stats reset between runs (baseline handles both cases).
+
+--- v1.6.4 (NOT yet built or tested on a phone) ---
+Added: SlowDNS + V2Ray can run 1..32 parallel DNSTT tunnels (profile field "Parallel tunnels") over a list of DNS
+resolvers (main resolver + "Extra resolvers", used in turn). Each tunnel is its own libdnstt.so process on
+127.0.0.1:41100+i. Xray gets one outbound per tunnel (proxy-0..) and a roundRobin balancer, so each new connection uses
+the next tunnel. A watchdog restarts a tunnel that dies; the VPN only counts as broken when all tunnels are dead.
+SSH + SlowDNS still uses a single tunnel. Saved/exported profiles carry the new fields (old profiles = 1 tunnel).
+CI: added a multi-tunnel (balancer) sample config to the `xray run -test` step.
+Unverified: compile; Xray accepting the balancer config (CI test will warn); real speed gain; RAM/battery with many tunnels.
+Known limit: a bad/blocked resolver is not detected, so its share of connections stalls (no health check yet).

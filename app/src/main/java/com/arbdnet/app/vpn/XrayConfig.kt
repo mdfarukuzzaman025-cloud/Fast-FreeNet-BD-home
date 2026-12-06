@@ -23,43 +23,55 @@ object XrayConfig {
      * [address]/[port] is where Xray connects: the already-resolved server (resolved before the VPN
      * is up), or 127.0.0.1 and the local DNSTT port when the profile runs over SlowDNS.
      */
-    fun build(cfg: TunnelConfig, address: String, port: Int, socksPort: Int): String {
+    fun build(cfg: TunnelConfig, address: String, port: Int, socksPort: Int, extraPorts: List<Int> = emptyList()): String {
         val host = cfg.v2Host.trim()
         // SNI and WebSocket Host header: user value, else the server hostname (not for bare IPs).
         val sni = cfg.v2Sni.trim().ifBlank { if (isIpLiteral(host)) "" else host }
-
-        val user = JSONObject().put("id", cfg.v2Uuid.trim()).put("level", 0)
-        if (cfg.v2Protocol == V2Protocol.VLESS) {
-            user.put("encryption", "none")
-        } else {
-            user.put("alterId", 0).put("security", "auto")
-        }
-        val server = JSONObject().put("address", address).put("port", port).put("users", JSONArray().put(user))
-        val settings = JSONObject().put("vnext", JSONArray().put(server))
-
         val ws = cfg.v2Network == V2Network.WS
-        val stream = JSONObject().put("network", if (ws) "ws" else "tcp")
-        if (cfg.v2Tls) {
-            stream.put("security", "tls")
-            val tls = JSONObject().put("fingerprint", "chrome")
-            if (sni.isNotEmpty()) tls.put("serverName", sni)
-            if (ws) tls.put("alpn", JSONArray().put("http/1.1"))
-            stream.put("tlsSettings", tls)
-        } else {
-            stream.put("security", "none")
-        }
-        if (ws) {
-            val wsSettings = JSONObject().put("path", cfg.v2WsPath.ifBlank { "/" })
-            if (sni.isNotEmpty()) wsSettings.put("headers", JSONObject().put("Host", sni))
-            stream.put("wsSettings", wsSettings)
+
+        // One outbound per local port. With several SlowDNS tunnels each tunnel gets its own outbound.
+        fun makeProxy(tag: String, p: Int): JSONObject {
+            val user = JSONObject().put("id", cfg.v2Uuid.trim()).put("level", 0)
+            if (cfg.v2Protocol == V2Protocol.VLESS) {
+                user.put("encryption", "none")
+            } else {
+                user.put("alterId", 0).put("security", "auto")
+            }
+            val server = JSONObject().put("address", address).put("port", p).put("users", JSONArray().put(user))
+            val settings = JSONObject().put("vnext", JSONArray().put(server))
+
+            val stream = JSONObject().put("network", if (ws) "ws" else "tcp")
+            if (cfg.v2Tls) {
+                stream.put("security", "tls")
+                val tls = JSONObject().put("fingerprint", "chrome")
+                if (sni.isNotEmpty()) tls.put("serverName", sni)
+                if (ws) tls.put("alpn", JSONArray().put("http/1.1"))
+                stream.put("tlsSettings", tls)
+            } else {
+                stream.put("security", "none")
+            }
+            if (ws) {
+                val wsSettings = JSONObject().put("path", cfg.v2WsPath.ifBlank { "/" })
+                if (sni.isNotEmpty()) wsSettings.put("headers", JSONObject().put("Host", sni))
+                stream.put("wsSettings", wsSettings)
+            }
+
+            val proxy = JSONObject()
+                .put("tag", tag)
+                .put("protocol", if (cfg.v2Protocol == V2Protocol.VLESS) "vless" else "vmess")
+                .put("settings", settings)
+                .put("streamSettings", stream)
+            if (cfg.v2Mux) proxy.put("mux", JSONObject().put("enabled", true).put("concurrency", 8))
+            return proxy
         }
 
-        val proxy = JSONObject()
-            .put("tag", "proxy")
-            .put("protocol", if (cfg.v2Protocol == V2Protocol.VLESS) "vless" else "vmess")
-            .put("settings", settings)
-            .put("streamSettings", stream)
-        if (cfg.v2Mux) proxy.put("mux", JSONObject().put("enabled", true).put("concurrency", 8))
+        val multi = extraPorts.isNotEmpty()
+        val proxies = JSONArray()
+        if (multi) {
+            (listOf(port) + extraPorts).forEachIndexed { i, p -> proxies.put(makeProxy("proxy-$i", p)) }
+        } else {
+            proxies.put(makeProxy("proxy", port))
+        }
         val direct = JSONObject().put("tag", "direct").put("protocol", "freedom").put("settings", JSONObject())
         val block = JSONObject().put("tag", "block").put("protocol", "blackhole").put("settings", JSONObject())
 
@@ -80,12 +92,31 @@ object XrayConfig {
                 JSONObject().put("type", "field").put("ip", JSONArray(LAN)).put("outboundTag", "direct")
             )
         }
+        // Several SlowDNS tunnels: every new connection goes to the next tunnel in turn.
+        if (multi) {
+            rules.put(JSONObject().put("type", "field").put("network", "tcp,udp").put("balancerTag", "dns-bal"))
+        }
+
+        val outbounds = JSONArray()
+        for (i in 0 until proxies.length()) outbounds.put(proxies.getJSONObject(i))
+        outbounds.put(direct).put(block)
+
+        val routing = JSONObject().put("domainStrategy", "AsIs").put("rules", rules)
+        if (multi) {
+            routing.put(
+                "balancers",
+                JSONArray().put(
+                    JSONObject().put("tag", "dns-bal").put("selector", JSONArray().put("proxy-"))
+                        .put("strategy", JSONObject().put("type", "roundRobin"))
+                )
+            )
+        }
 
         val root = JSONObject()
             .put("log", JSONObject().put("loglevel", "warning"))
             .put("inbounds", JSONArray().put(inbound))
-            .put("outbounds", JSONArray().put(proxy).put(direct).put(block))
-            .put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
+            .put("outbounds", outbounds)
+            .put("routing", routing)
             .put("policy", JSONObject().put("levels", JSONObject().put("0", JSONObject().put("handshake", if (cfg.v2ViaDns) 30 else 8).put("connIdle", 300))))
         return root.toString()
     }

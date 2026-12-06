@@ -14,6 +14,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.concurrent.thread
 
 /**
@@ -28,28 +29,42 @@ import kotlin.concurrent.thread
 class V2RayEngine(private val context: Context) : TunnelEngine {
     companion object {
         const val SOCKS_PORT = 41080
-        private const val DNSTT_PORT = 41022
+        /** SlowDNS tunnel number i listens on 127.0.0.1:(DNSTT_BASE_PORT + i). */
+        private const val DNSTT_BASE_PORT = 41100
+        const val MAX_TUNNELS = 32
 
         // Shared on purpose: a new engine instance must be able to kill leftovers of an old one.
         @Volatile private var process: Process? = null
-        @Volatile private var dnstt: Process? = null
+        private val tunnelSlots = AtomicReferenceArray<Process?>(MAX_TUNNELS)
+        @Volatile private var tunnelCount = 0
+        /** Bumped on every stop so an old watchdog thread notices and ends. */
+        @Volatile private var watchGen = 0
 
         fun isHealthy(): Boolean {
-            val d = dnstt
-            return process?.isAlive == true && (d == null || d.isAlive)
+            if (process?.isAlive != true) return false
+            val n = tunnelCount
+            if (n == 0) return true
+            // One dead tunnel is restarted by the watchdog; only "all dead" counts as broken.
+            for (i in 0 until n) if (tunnelSlots.get(i)?.isAlive == true) return true
+            return false
         }
 
         fun killLeftovers() {
-            val p = process
-            val d = dnstt
+            watchGen++
+            val all = ArrayList<Process>()
+            process?.let { all.add(it) }
             process = null
-            dnstt = null
-            try { p?.destroyForcibly() } catch (_: Throwable) { }
-            try { d?.destroyForcibly() } catch (_: Throwable) { }
-            try {
-                p?.waitFor(3, TimeUnit.SECONDS)
-                d?.waitFor(3, TimeUnit.SECONDS)
-            } catch (_: Throwable) { }
+            for (i in 0 until MAX_TUNNELS) tunnelSlots.getAndSet(i, null)?.let { all.add(it) }
+            tunnelCount = 0
+            for (x in all) try { x.destroyForcibly() } catch (_: Throwable) { }
+            // One shared deadline, so 32 processes never add up to 32 x 3 seconds.
+            val end = SystemClock.elapsedRealtime() + 3000
+            for (x in all) {
+                try {
+                    val left = end - SystemClock.elapsedRealtime()
+                    if (left > 0) x.waitFor(left, TimeUnit.MILLISECONDS)
+                } catch (_: Throwable) { }
+            }
         }
 
         /**
@@ -112,11 +127,14 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val address: String
         val port: Int
         val target: String
+        var extraPorts: List<Int> = emptyList()
         if (cfg.v2ViaDns) {
-            if (!startDnstt(cfg, log)) { killLeftovers(); return@withContext false }
+            val ports = startDnsttTunnels(cfg, log)
+            if (ports.isEmpty()) { killLeftovers(); return@withContext false }
             address = "127.0.0.1"
-            port = DNSTT_PORT
-            target = "SlowDNS ${cfg.nameserver.trim()}"
+            port = ports.first()
+            extraPorts = ports.drop(1)
+            target = "SlowDNS ${cfg.nameserver.trim()}" + if (ports.size > 1) " x${ports.size} tunnels" else ""
         } else {
             address = resolve(host, log) ?: return@withContext false
             port = cfg.v2Port
@@ -126,7 +144,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val workDir = File(context.cacheDir, "xray").apply { mkdirs() }
         val cfgFile = File(workDir, "config.json")
         try {
-            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT))
+            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT, extraPorts))
         } catch (e: Exception) {
             log("ERROR: cannot write Xray config: ${e.message}")
             return@withContext false
@@ -179,49 +197,97 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         log("Xray stopped")
     }
 
-    /** Starts the DNSTT client for SlowDNS + V2Ray profiles and waits until it reports its session. */
-    private fun startDnstt(cfg: TunnelConfig, log: (String) -> Unit): Boolean {
+    /**
+     * Starts the DNSTT client(s) for SlowDNS + V2Ray profiles: [TunnelConfig.dnsTunnels] separate
+     * processes, tunnel i on 127.0.0.1:(DNSTT_BASE_PORT + i), using the resolver list in turn.
+     * Returns the local ports of the tunnels that started; empty means failure.
+     */
+    private fun startDnsttTunnels(cfg: TunnelConfig, log: (String) -> Unit): List<Int> {
         val key = cfg.dnsPublicKey.filter { !it.isWhitespace() }
         val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
-        val resolver = cfg.dnsResolver.trim().let { if (it.contains(":")) it else "$it:53" }
+        val resolvers = cfg.resolverList()
+        val n = cfg.dnsTunnels.coerceIn(1, MAX_TUNNELS)
         val bin = File(context.applicationInfo.nativeLibraryDir, "libdnstt.so")
         if (!bin.exists()) {
             log("ERROR: DNSTT binary not found at ${bin.path} (CPU not supported by this build?)")
-            return false
+            return emptyList()
         }
-        log("Starting DNSTT: resolver=$resolver domain=$domain")
-        val ready = CountDownLatch(1)
+        if (resolvers.isEmpty()) { log("ERROR: no DNS resolver set"); return emptyList() }
+        log(
+            if (n == 1) "Starting DNSTT: resolver=${resolvers[0]} domain=$domain"
+            else "Starting $n DNSTT tunnels over ${resolvers.size} resolver(s): ${resolvers.joinToString(", ")} domain=$domain"
+        )
+        tunnelCount = n
+        val limiter = LineLimiter(log, max = if (n > 1) 40 else 20)
+        val latches = List(n) { CountDownLatch(1) }
+        val resolverOf = { i: Int -> resolvers[i % resolvers.size] }
+        for (i in 0 until n) {
+            launchTunnel(bin, i, n, resolverOf(i), key, domain, limiter, latches[i], log)
+        }
+        // One shared deadline for the whole group, not 4 s per tunnel.
+        val end = SystemClock.elapsedRealtime() + 4000
+        for (l in latches) {
+            val left = end - SystemClock.elapsedRealtime()
+            if (left > 0) try { l.await(left, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { }
+        }
+        try { Thread.sleep(150) } catch (_: InterruptedException) { }
+
+        val alive = ArrayList<Int>()
+        for (i in 0 until n) {
+            if (tunnelSlots.get(i)?.isAlive == true) alive.add(i)
+            else log("Tunnel #$i (${resolverOf(i)}) did not start and is skipped.")
+        }
+        if (alive.isEmpty()) {
+            log("ERROR: DNSTT exited early. Check resolver, NS domain and public key.")
+            return emptyList()
+        }
+        if (n > 1) log("${alive.size} of $n tunnels are running.")
+
+        // Watchdog: a tunnel that dies later is restarted on the same port, so the Xray config stays valid.
+        val gen = watchGen
+        thread(isDaemon = true, name = "dnstt-watchdog") {
+            while (gen == watchGen) {
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@thread }
+                if (gen != watchGen) return@thread
+                for (i in alive) {
+                    val pr = tunnelSlots.get(i)
+                    if (gen == watchGen && (pr == null || !pr.isAlive)) {
+                        log("Tunnel #$i died; restarting on 127.0.0.1:${DNSTT_BASE_PORT + i}")
+                        launchTunnel(bin, i, n, resolverOf(i), key, domain, limiter, CountDownLatch(1), log)
+                    }
+                }
+            }
+        }
+        return alive.map { DNSTT_BASE_PORT + it }
+    }
+
+    private fun launchTunnel(
+        bin: File, i: Int, total: Int, resolver: String, key: String, domain: String,
+        limiter: LineLimiter, ready: CountDownLatch, log: (String) -> Unit
+    ) {
         try {
             val pb = ProcessBuilder(
-                bin.absolutePath, "-udp", resolver, "-pubkey", key, domain, "127.0.0.1:$DNSTT_PORT"
+                bin.absolutePath, "-udp", resolver, "-pubkey", key, domain, "127.0.0.1:${DNSTT_BASE_PORT + i}"
             ).redirectErrorStream(true)
-            pb.environment()["GOMAXPROCS"] = "2"
+            // Many tunnels: one Go thread each is enough and keeps CPU and battery use down.
+            pb.environment()["GOMAXPROCS"] = if (total > 2) "1" else "2"
             val p = pb.start()
-            dnstt = p
-            val limiter = LineLimiter(log)
-            thread(isDaemon = true, name = "dnstt-log") {
+            tunnelSlots.set(i, p)
+            val prefix = if (total > 1) "dnstt#$i" else "dnstt"
+            thread(isDaemon = true, name = "dnstt-log-$i") {
                 try {
                     p.inputStream.bufferedReader().forEachLine {
                         if (it.contains("begin session")) ready.countDown()
                         // dnstt prints two lines for every connection; browsing makes hundreds per
                         // minute, and each line costs CPU and a file write. Keep everything else.
                         if (it.contains("begin stream") || it.contains("end stream")) return@forEachLine
-                        limiter.emit("dnstt: $it")
+                        limiter.emit("$prefix: $it")
                     }
                 } catch (_: Exception) { }
             }
         } catch (e: Exception) {
-            log("ERROR: cannot start DNSTT: ${e.message}")
-            return false
+            log("ERROR: cannot start DNSTT #$i: ${e.message}")
         }
-        ready.await(4, TimeUnit.SECONDS)
-        try { Thread.sleep(150) } catch (_: InterruptedException) { }
-        val p = dnstt
-        if (p == null || !p.isAlive) {
-            log("ERROR: DNSTT exited early. Check resolver, NS domain and public key.")
-            return false
-        }
-        return true
     }
 
     private fun portOpen(): Boolean = try {

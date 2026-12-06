@@ -60,8 +60,20 @@ data class TunnelConfig(
     /** Free-text note shown on the server card. */
     val note: String = "",
     /** Xray Mux: several connections share one stream (fewer handshakes over a slow DNS tunnel). */
-    val v2Mux: Boolean = false
+    val v2Mux: Boolean = false,
+    /** Extra DNS resolvers for SlowDNS + V2Ray (one per line, or comma separated). The main resolver is always used too. */
+    val dnsResolvers: String = "",
+    /** How many parallel DNSTT tunnels to run (1..32). SlowDNS + V2Ray only. */
+    val dnsTunnels: Int = 1
 ) {
+    /** Main resolver plus the extra ones, de-duplicated, each as host:port (default port 53). */
+    fun resolverList(): List<String> =
+        (listOf(dnsResolver) + dnsResolvers.split('\n', ',', ';', ' ', '\t'))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { if (it.contains(":")) it else "$it:53" }
+            .distinct()
+
     fun typeLabel(): String = when (kind) {
         ProfileKind.V2RAY ->
             (if (v2ViaDns) "SlowDNS + ${v2Protocol.name}" else "Direct V2Ray • ${v2Protocol.name}") +
@@ -75,6 +87,7 @@ data class TunnelConfig(
         if (kind == ProfileKind.V2RAY) {
             if (v2ViaDns) {
                 if (dnsResolver.isBlank()) add("DNS resolver is required")
+                if (dnsTunnels !in 1..32) add("Tunnels must be between 1 and 32")
                 if (nameserver.isBlank()) add("SlowDNS NS domain is required")
                 if (!HEX64.matches(dnsPublicKey.filter { !it.isWhitespace() })) add("SlowDNS public key must be 64 hex characters")
                 // The SNI comes from the SNI field, else from Server Host (when it is a name, not an IP).
