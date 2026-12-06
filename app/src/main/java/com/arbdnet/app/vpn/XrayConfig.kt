@@ -23,7 +23,14 @@ object XrayConfig {
      * [address]/[port] is where Xray connects: the already-resolved server (resolved before the VPN
      * is up), or 127.0.0.1 and the local DNSTT port when the profile runs over SlowDNS.
      */
-    fun build(cfg: TunnelConfig, address: String, port: Int, socksPort: Int, extraPorts: List<Int> = emptyList()): String {
+    /**
+     * [probeBase] > 0: add one extra local SOCKS inbound per proxy outbound (127.0.0.1:probeBase+k) that is routed
+     * only to outbound k, so the app can test every SlowDNS tunnel on its own.
+     */
+    fun build(
+        cfg: TunnelConfig, address: String, port: Int, socksPort: Int,
+        extraPorts: List<Int> = emptyList(), probeBase: Int = 0
+    ): String {
         val host = cfg.v2Host.trim()
         // SNI and WebSocket Host header: user value, else the server hostname (not for bare IPs).
         val sni = cfg.v2Sni.trim().ifBlank { if (isIpLiteral(host)) "" else host }
@@ -41,6 +48,11 @@ object XrayConfig {
             val settings = JSONObject().put("vnext", JSONArray().put(server))
 
             val stream = JSONObject().put("network", if (ws) "ws" else "tcp")
+            // Send small packets at once (lower latency over the tunnel) and keep idle connections alive.
+            stream.put(
+                "sockopt",
+                JSONObject().put("tcpNoDelay", true).put("tcpKeepAliveIdle", 30).put("tcpKeepAliveInterval", 15)
+            )
             if (cfg.v2Tls) {
                 stream.put("security", "tls")
                 val tls = JSONObject().put("fingerprint", "chrome")
@@ -82,7 +94,19 @@ object XrayConfig {
             .put("protocol", "socks")
             .put("settings", JSONObject().put("auth", "noauth").put("udp", true).put("ip", "127.0.0.1"))
 
+        val inbounds = JSONArray().put(inbound)
         val rules = JSONArray()
+        if (probeBase > 0) {
+            for (k in 0 until proxies.length()) {
+                val tag = if (multi) "proxy-$k" else "proxy"
+                inbounds.put(
+                    JSONObject().put("tag", "probe-$k").put("listen", "127.0.0.1").put("port", probeBase + k)
+                        .put("protocol", "socks")
+                        .put("settings", JSONObject().put("auth", "noauth").put("udp", false).put("ip", "127.0.0.1"))
+                )
+                rules.put(JSONObject().put("type", "field").put("inboundTag", JSONArray().put("probe-$k")).put("outboundTag", tag))
+            }
+        }
         // Block QUIC (UDP 443): over a slow DNS tunnel it only stalls; apps then fall back to TCP at once.
         rules.put(
             JSONObject().put("type", "field").put("network", "udp").put("port", "443").put("outboundTag", "block")
@@ -113,11 +137,11 @@ object XrayConfig {
         }
 
         val root = JSONObject()
-            .put("log", JSONObject().put("loglevel", "warning"))
-            .put("inbounds", JSONArray().put(inbound))
+            .put("log", JSONObject().put("loglevel", "warning").put("access", "none"))
+            .put("inbounds", inbounds)
             .put("outbounds", outbounds)
             .put("routing", routing)
-            .put("policy", JSONObject().put("levels", JSONObject().put("0", JSONObject().put("handshake", if (cfg.v2ViaDns) 30 else 8).put("connIdle", 300))))
+            .put("policy", JSONObject().put("levels", JSONObject().put("0", JSONObject().put("handshake", if (cfg.v2ViaDns) 30 else 8).put("connIdle", 300).put("bufferSize", 128))))
         return root.toString()
     }
 }

@@ -63,8 +63,8 @@ data class TunnelConfig(
     val v2Mux: Boolean = false,
     /** Extra DNS resolvers for SlowDNS + V2Ray (one per line, or comma separated). The main resolver is always used too. */
     val dnsResolvers: String = "",
-    /** How many parallel DNSTT tunnels to run (1..32). SlowDNS + V2Ray only. */
-    val dnsTunnels: Int = 1
+    /** How many parallel DNSTT tunnels to run (1..16, default 2). SlowDNS + V2Ray only. */
+    val dnsTunnels: Int = 2
 ) {
     /** Main resolver plus the extra ones, de-duplicated, each as host:port (default port 53). */
     fun resolverList(): List<String> =
@@ -87,7 +87,7 @@ data class TunnelConfig(
         if (kind == ProfileKind.V2RAY) {
             if (v2ViaDns) {
                 if (dnsResolver.isBlank()) add("DNS resolver is required")
-                if (dnsTunnels !in 1..32) add("Tunnels must be between 1 and 32")
+                if (dnsTunnels !in 1..16) add("Tunnels must be between 1 and 16")
                 if (nameserver.isBlank()) add("SlowDNS NS domain is required")
                 if (!HEX64.matches(dnsPublicKey.filter { !it.isWhitespace() })) add("SlowDNS public key must be 64 hex characters")
                 // The SNI comes from the SNI field, else from Server Host (when it is a name, not an IP).

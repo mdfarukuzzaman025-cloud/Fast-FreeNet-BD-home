@@ -2,6 +2,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application
         android:allowBackup="false"
         android:extractNativeLibs="true"
@@ -9,17 +13,42 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="ARBDNEt VPN"
         android:theme="@style/Theme.ARBDNEt">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- Tap a .arbdnet file in a file manager or chat app: "ARBDNEt VPN" shows up under Open with.
+                 Filter 1 matches by file type (file managers that do not know .arbdnet send a generic type). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="application/x-arbdnet"/>
+                <data android:mimeType="application/octet-stream"/>
+            </intent-filter>
+            <!-- Filter 2 matches by the file name ending in .arbdnet, whatever the file type is. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:host="*"/>
+                <data android:mimeType="*/*"/>
+                <data android:pathPattern=".*\\.arbdnet"/>
+                <data android:pathPattern=".*\\..*\\.arbdnet"/>
+                <data android:pathPattern=".*\\..*\\..*\\.arbdnet"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.arbdnet"/>
             </intent-filter>
         </activity>
         <service
             android:name=".vpn.TunnelVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse"
             android:exported="false">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn" />
         </service>
     </application>
 </manifest>

@@ -79,8 +79,9 @@ private fun exportJson(c: TunnelConfig, includeSecret: Boolean): String {
     return JSONObject().put("format", "arbdnet").put("version", version).put("profile", p).toString(2)
 }
 
-private fun parseImport(text: String): TunnelConfig? = try {
-    val root = JSONObject(text)
+internal fun parseImport(text: String): TunnelConfig? = try {
+    // Some editors and chat apps add a byte-order mark or spaces in front; JSONObject rejects them.
+    val root = JSONObject(text.trim().removePrefix("\uFEFF").trim())
     if (root.optString("format") != "arbdnet") {
         null
     } else {
@@ -103,7 +104,7 @@ private fun parseImport(text: String): TunnelConfig? = try {
                 v2ViaDns = o.optBoolean("viaDns", false),
                 v2Mux = o.optBoolean("mux", false),
                 dnsResolvers = o.optString("resolvers"),
-                dnsTunnels = o.optInt("tunnels", 1).coerceIn(1, 32),
+                dnsTunnels = o.optInt("tunnels", 2).coerceIn(1, 16),
                 note = o.optString("note"),
                 dnsResolver = o.optString("resolver").ifBlank { "8.8.8.8" },
                 nameserver = o.optString("nameserver"),
@@ -577,10 +578,10 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                         Field("DNS Resolver (e.g. 8.8.8.8)", resolver) { resolver = it }
                         if (!isSsh) {
                             Field("Extra resolvers (optional, one per line)", extraResolvers, singleLine = false) { extraResolvers = it }
-                            Field("Parallel tunnels (1-32)", tunnels) { tunnels = it }
+                            Field("Parallel tunnels (1-16, default 2)", tunnels) { tunnels = it }
                             Text(
                                 "Each tunnel is a separate DNSTT connection; connections are shared round-robin between them. Tunnels use the resolvers in turn. " +
-                                    "More tunnels can be faster, but use more battery and RAM, and a slow or blocked resolver slows its share of connections. Start with 4 to 8.",
+                                    "More tunnels can be faster, but use more battery and RAM, and a slow or blocked resolver slows its share of connections. Try 2, 4, 8, 12 and keep what is fastest and steadiest. Tunnels that stop answering are restarted automatically.",
                                 fontSize = 12.sp, color = Color(0xFF596273)
                             )
                         }
@@ -594,7 +595,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                                     scanning = true
                                     scanInfo = "Scanning resolvers, about 20 to 30 seconds..."
                                     val mine = listOf(resolver) + extraResolvers.split('\n', ',', ';', ' ', '\t')
-                                    val wanted = if (isSsh) 1 else (tunnels.trim().toIntOrNull() ?: 1).coerceIn(1, 8)
+                                    val wanted = if (isSsh) 1 else (tunnels.trim().toIntOrNull() ?: 1).coerceIn(1, 12)
                                     scanScope.launch {
                                         val res = ResolverScanner.scan(scanCtx, dom, mine)
                                         val good = res.filter { it.isGood }

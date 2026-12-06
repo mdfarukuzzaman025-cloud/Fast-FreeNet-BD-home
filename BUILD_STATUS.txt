@@ -143,3 +143,42 @@ the best ones into "DNS Resolver" / "Extra resolvers" (as many as the tunnel cou
 Needs the NS domain filled in first. New permission: ACCESS_NETWORK_STATE (to read the phone's own DNS servers).
 Unverified: compile; whether a fast scan result always means a fast tunnel (it measures resolver -> provider NS reachability
 and delay, not real DNSTT throughput).
+
+--- v1.6.6 (NOT yet built or tested on a phone) ---
+Fixed: tapping a .arbdnet file in a file manager / Telegram / WhatsApp did not offer this app. MainActivity now has VIEW
+intent filters (by file type, and by file name ending in .arbdnet) and launchMode singleTop. The file is read (max 256 KB),
+parsed with the same parser as "Import Config", and the person must confirm in a dialog before it is added.
+Also: parseImport ignores a leading byte-order mark / spaces.
+Unverified: compile; which file managers send a type or name the filters match (a file manager that hides the extension and sends
+a different type may still not list the app: use Servers > Import Config then).
+
+--- v1.6.7 (NOT yet built or tested on a phone) ---
+1. VPN service runs as a foreground service while connected (type specialUse, permissions FOREGROUND_SERVICE[_SPECIAL_USE]);
+   the connected notification is now always shown (Android requires it). New setting "Keep speed up with screen off"
+   (partial wake lock, default ON, 6 h timeout renewed by the monitor loop, released on disconnect) and a
+   "Turn off battery optimization" button (needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, WAKE_LOCK).
+2. Xray outbounds: sockopt tcpNoDelay + tcpKeepAliveIdle 30 / Interval 15; policy bufferSize 128 KB. CI samples updated.
+3. hev task-stack-size 81920, only for V2Ray profiles.
+4. Home: "Test latency" button (3 x generate_204 through the local SOCKS port, shows median/best ms; not a bandwidth test).
+5. SlowDNS tunnels: cap 8 (was 32), default 2 (also for older profiles that had no tunnel setting).
+Unverified: compile; Xray accepting the sockopt/bufferSize keys (CI `xray run -test` will warn); real speed effect of 2 and 3;
+foreground-service start from background (falls back to a plain notification and logs it).
+
+--- v1.6.8 (NOT yet built or tested on a phone) ---
+Speed: the CI build of libdnstt.so now raises dnstt's `pollLimit` constant from 16 to DNSTT_POLL_LIMIT (default 32), i.e. more empty
+poll queries in flight after data arrives, so the server has more queries to answer = more downstream throughput per tunnel.
+The step prints the pollLimit lines before/after in the CI log, warns and builds stock dnstt if the constant is not found,
+and falls back to stock dnstt if the tuned source does not compile.
+Unverified: that the constant exists under that name in the current dnstt source (written from memory, no network here), that
+32 helps on this resolver (too many queries can make a resolver rate-limit and slow things down), and the real speed gain.
+
+--- v1.6.9 (NOT yet built or tested on a phone) ---
+Goal: speed that stays steady for hours (it used to be fast at first, then fall back to normal).
+- Tunnel health check (SlowDNS + V2Ray): Xray gets one extra local test inbound per tunnel (127.0.0.1:41300+k, routed only to
+  tunnel k). One tunnel is tested every 4 s with a generate_204 request. A tunnel that fails 2 checks in a row (20 s timeout each)
+  is killed and restarted by the watchdog, on the NEXT resolver of the list if there are several. Only logs failures/restarts.
+- Tunnel limit raised to 16 (default stays 2), scanner fills up to 12 resolvers.
+- Xray access log off (one line per connection was costing CPU/pipe/log work for no benefit).
+- dnstt processes get GOMEMLIMIT=40MiB when more than 2 tunnels run (memory stays steadier).
+- CI: DNSTT_POLL_LIMIT default back to 16 (= stock) because more queries per second can make a resolver rate-limit.
+Unverified: compile; that Xray accepts the probe inbounds; whether the 4 s probe load is acceptable on a very slow link; real effect.

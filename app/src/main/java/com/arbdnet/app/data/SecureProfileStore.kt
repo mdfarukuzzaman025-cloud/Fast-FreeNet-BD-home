@@ -54,7 +54,7 @@ class SecureProfileStore(context: Context) {
                 v2BypassLan = o.optBoolean("v2lan", true), vpnDns = o.optString("vdns"),
                 v2ViaDns = o.optBoolean("v2dns", false),
                 note = o.optString("note"), v2Mux = o.optBoolean("v2mux", false),
-                dnsResolvers = o.optString("dnsres"), dnsTunnels = o.optInt("dnstun", 1).coerceIn(1, 32)
+                dnsResolvers = o.optString("dnsres"), dnsTunnels = o.optInt("dnstun", 2).coerceIn(1, 16)
             )
         }
     } catch (_: Exception) { emptyList() }

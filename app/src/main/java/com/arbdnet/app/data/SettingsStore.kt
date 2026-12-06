@@ -14,6 +14,11 @@ class SettingsStore(context: Context) {
         get() = p.getBoolean("notifications", true)
         set(v) { p.edit().putBoolean("notifications", v).apply() }
 
+    /** Hold a partial wake lock while connected so the speed stays up with the screen off. */
+    var keepAwake: Boolean
+        get() = p.getBoolean("keep_awake", true)
+        set(v) { p.edit().putBoolean("keep_awake", v).apply() }
+
     var connectTimeoutSec: Int
         get() = p.getInt("connect_timeout", 60)
         set(v) { p.edit().putInt("connect_timeout", v).apply() }

@@ -5,10 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.system.Os
 import com.arbdnet.app.MainActivity
@@ -183,7 +186,7 @@ class TunnelVpnService : VpnService() {
                 -1
             }
             nativeFd = dupFd
-            val rc = if (dupFd < 0) -2 else Tun2Socks.start(cacheDir, dupFd, "127.0.0.1", SOCKS_PORT, MTU)
+            val rc = if (dupFd < 0) -2 else Tun2Socks.start(cacheDir, dupFd, "127.0.0.1", SOCKS_PORT, MTU, if (cfg.kind == ProfileKind.V2RAY) 81920 else 0)
             if (rc != 0) {
                 appendLog("tun2socks start failed (code $rc). Stopping VPN.")
                 _status.value = "Failed"
@@ -195,6 +198,7 @@ class TunnelVpnService : VpnService() {
             _status.value = "Connected"
             appendLog("VPN connected. Device traffic goes through the tunnel.")
             showConnectedNotification()
+            ensureWakeLock()
             startMonitor()
             if (cfg.kind == ProfileKind.V2RAY) {
                 startStats()
@@ -216,6 +220,7 @@ class TunnelVpnService : VpnService() {
                 delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
                 if (stopping) break
                 TrafficCounter.commit(SettingsStore(applicationContext))
+                ensureWakeLock()
                 if (!engineHealthy()) {
                     handleTunnelLost("Tunnel dropped (SSH or DNSTT ended).")
                     break
@@ -305,6 +310,7 @@ class TunnelVpnService : VpnService() {
         scope.launch {
             try {
                 appendLog("Stopping VPN...")
+                releaseWakeLock()
                 try { TrafficCounter.commit(SettingsStore(applicationContext)) } catch (_: Throwable) { }
                 monitor?.cancel()
                 monitor = null
@@ -337,6 +343,8 @@ class TunnelVpnService : VpnService() {
                 } else {
                     _status.value = if (keepFailed) "Failed" else "Disconnected"
                     appendLog("VPN stopped.")
+                    // Let go of foreground mode but keep the notification, so the next line can replace or cancel it.
+                    try { stopForeground(STOP_FOREGROUND_DETACH) } catch (_: Throwable) { }
                     if (wasConnected) showDisconnectedNotification() else cancelNotification()
                     stopSelf()
                 }
@@ -371,14 +379,13 @@ class TunnelVpnService : VpnService() {
     }
 
     private fun showConnectedNotification() {
-        if (!SettingsStore(this).notifications) return
-        try {
+        val n = try {
             val stopPi = PendingIntent.getService(
                 this, 1,
                 Intent(this, TunnelVpnService::class.java).setAction(ACTION_STOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val n = baseNotification("ARBDNEt VPN connected", currentProfileName)
+            baseNotification("ARBDNEt VPN connected", currentProfileName)
                 .setOngoing(true)
                 .addAction(
                     Notification.Action.Builder(
@@ -386,8 +393,42 @@ class TunnelVpnService : VpnService() {
                     ).build()
                 )
                 .build()
-            notificationManager().notify(NOTIF_ID, n)
+        } catch (_: Throwable) {
+            return
+        }
+        // Foreground service: Android keeps the VPN process alive when the screen is off or memory is low.
+        // The notification is required for that, so it is shown even when "Notifications" is off.
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIF_ID, n)
+            }
+        } catch (_: Throwable) {
+            appendLog("Could not run as a foreground service; using a normal notification.")
+            if (SettingsStore(this).notifications) {
+                try { notificationManager().notify(NOTIF_ID, n) } catch (_: Throwable) { }
+            }
+        }
+    }
+
+    // ---------- wake lock (setting "Keep speed up with the screen off")
+
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private fun ensureWakeLock() {
+        try {
+            if (!SettingsStore(this).keepAwake) { releaseWakeLock(); return }
+            val wl = wakeLock ?: getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ARBDNEt:tunnel")
+                .also { it.setReferenceCounted(false); wakeLock = it }
+            // Timeout as a safety net; the monitor loop takes it again when it runs out.
+            if (!wl.isHeld) wl.acquire(6 * 60 * 60 * 1000L)
         } catch (_: Throwable) { }
+    }
+
+    private fun releaseWakeLock() {
+        try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Throwable) { }
     }
 
     private fun showDisconnectedNotification() {
@@ -426,6 +467,7 @@ class TunnelVpnService : VpnService() {
     override fun onDestroy() {
         // Last-resort cleanup so nothing keeps running or holding ports after the service dies.
         _connectedAt.value = 0L
+        releaseWakeLock()
         try { if (Tun2Socks.available) Tun2Socks.requestStop() } catch (_: Throwable) { }
         closeNativeFd()
         try { tun?.close() } catch (_: Throwable) { }

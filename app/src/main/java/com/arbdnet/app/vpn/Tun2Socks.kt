@@ -24,7 +24,7 @@ object Tun2Socks {
     /** DNS address the VPN advertises; hev answers it itself (mapdns). */
     const val MAPDNS_ADDRESS = "198.18.0.2"
 
-    fun start(cacheDir: File, tunFd: Int, socksHost: String, socksPort: Int, mtu: Int): Int {
+    fun start(cacheDir: File, tunFd: Int, socksHost: String, socksPort: Int, mtu: Int, taskStack: Int = 0): Int {
         return try {
             val cfg = File(cacheDir, "hev-tunnel.yml")
             cfg.writeText(
@@ -41,6 +41,7 @@ object Tun2Socks {
                 "  netmask: 255.192.0.0\n" +
                 "  cache-size: 10000\n" +
                 "misc:\n" +
+                (if (taskStack > 0) "  task-stack-size: $taskStack\n" else "") +
                 "  log-level: warn\n"
             )
             if (TProxyService.TProxyStartService(cfg.absolutePath, tunFd)) 0 else -3

@@ -5,6 +5,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
@@ -38,9 +41,13 @@ import com.arbdnet.app.data.SettingsStore
 import com.arbdnet.app.data.TunnelConfig
 import com.arbdnet.app.data.vpnJantitIndia10Template
 import com.arbdnet.app.vpn.CrashReporter
+import com.arbdnet.app.vpn.LatencyTest
 import com.arbdnet.app.vpn.TrafficCounter
 import com.arbdnet.app.vpn.TunnelVpnService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import java.util.Locale
 
@@ -54,6 +61,19 @@ private val Muted = Color(0xFF596273)
 
 class MainActivity : ComponentActivity() {
     private var pendingAfterPermission: (() -> Unit)? = null
+
+    /** A .arbdnet file the person opened from a file manager or chat app; the screen turns it into an import prompt. */
+    val incomingFile = mutableStateOf<Uri?>(null)
+
+    private fun handleIncoming(i: Intent?) {
+        if (i?.action == Intent.ACTION_VIEW) i.data?.let { incomingFile.value = it }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncoming(intent)
+    }
 
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == RESULT_OK) {
@@ -99,6 +119,8 @@ class MainActivity : ComponentActivity() {
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        // Only on a fresh start: after a rotation the same intent comes back and must not import twice.
+        if (savedInstanceState == null) handleIncoming(intent)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Color(0xFF164E73),
@@ -125,6 +147,26 @@ private fun bytesText(b: Long): String = when {
     else -> "$b B"
 }
 
+/** Reads a small text file (config files are a few KB); anything over 256 KB is refused. */
+private fun readSmallText(ctx: Context, uri: Uri): String? = try {
+    ctx.contentResolver.openInputStream(uri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        var tooBig = false
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > 262_144) { tooBig = true; break }
+            out.write(buf, 0, n)
+        }
+        if (tooBig) null else String(out.toByteArray(), Charsets.UTF_8)
+    }
+} catch (_: Exception) {
+    null
+}
+
 private fun elapsedText(sec: Long): String =
     String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
 
@@ -147,6 +189,22 @@ private fun ARBDNetApp(activity: MainActivity) {
         )
     }
     var tab by remember { mutableStateOf("Home") }
+
+    // ---- A .arbdnet file opened from outside the app (file manager, Telegram, WhatsApp ...)
+    val incoming by activity.incomingFile
+    var importCandidate by remember { mutableStateOf<TunnelConfig?>(null) }
+    var importVersion by remember { mutableStateOf(0) }
+    LaunchedEffect(incoming) {
+        val uri = incoming ?: return@LaunchedEffect
+        val text = withContext(Dispatchers.IO) { readSmallText(context, uri) }
+        activity.incomingFile.value = null
+        val cfg = text?.let { parseImport(it) }
+        if (cfg == null) {
+            Toast.makeText(context, "Not a valid .arbdnet file", Toast.LENGTH_LONG).show()
+        } else {
+            importCandidate = cfg
+        }
+    }
     var selectedServer by remember {
         mutableStateOf(initialProfiles.firstOrNull { it.id == selectedProfileId }?.profileName ?: "Select Server")
     }
@@ -164,6 +222,10 @@ private fun ARBDNetApp(activity: MainActivity) {
     var sessionUsage by remember { mutableStateOf(0L to 0L) }
     var totalUsage by remember { mutableStateOf(settings.totalRx to settings.totalTx) }
     var usageVersion by remember { mutableStateOf(0) }
+    var pingText by remember { mutableStateOf("") }
+    var pinging by remember { mutableStateOf(false) }
+    val uiScope = rememberCoroutineScope()
+    LaunchedEffect(status) { if (status != "Connected") pingText = "" }
     fun refreshUsage() {
         val (ur, ut) = TrafficCounter.unsaved()
         totalUsage = (settings.totalRx + ur.coerceAtLeast(0)) to (settings.totalTx + ut.coerceAtLeast(0))
@@ -283,6 +345,16 @@ private fun ARBDNetApp(activity: MainActivity) {
                 txSpeed = txSpeed,
                 sessionUsage = sessionUsage,
                 totalUsage = totalUsage,
+                pingText = pingText,
+                pinging = pinging,
+                onPing = {
+                    pinging = true
+                    pingText = ""
+                    uiScope.launch {
+                        pingText = LatencyTest.run()
+                        pinging = false
+                    }
+                },
                 elapsedSec = elapsedSec,
                 onStart = {
                     val cfg = profiles.firstOrNull { it.id == selectedProfileId }
@@ -301,7 +373,8 @@ private fun ARBDNetApp(activity: MainActivity) {
                 onStop = { stopVpn() },
                 onChooseServer = { showServerPicker = true }
             )
-            "Servers" -> ServerManagerScreen(
+            // key(importVersion): a freshly imported server shows up even if this tab was already open.
+            "Servers" -> key(importVersion) { ServerManagerScreen(
                 profiles,
                 selectedProfileId,
                 onSave = { updated ->
@@ -319,7 +392,7 @@ private fun ARBDNetApp(activity: MainActivity) {
                 },
                 onSelect = { chosen -> choose(chosen); tab = "Home" },
                 onPick = { chosen -> choose(chosen) }
-            )
+            ) }
             "Logs" -> {
                 Column(Modifier.fillMaxSize().padding(padding).padding(20.dp)) {
                     Text("Connection Logs", fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -369,6 +442,31 @@ private fun ARBDNetApp(activity: MainActivity) {
     if (showSettings) {
         SettingsDialog(settings) { showSettings = false }
     }
+    importCandidate?.let { cfg ->
+        AlertDialog(
+            onDismissRequest = { importCandidate = null },
+            title = { Text("Import this server?") },
+            text = {
+                Text(
+                    cfg.profileName + "\n" + cfg.typeLabel() +
+                        (if (cfg.draft) "\n\nSome fields are missing, so it is saved as a draft." else "") +
+                        "\n\nImport only files from someone you trust: a config decides where your traffic goes."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val updated = profiles + cfg
+                    profiles = updated
+                    profileStore.save(updated)
+                    importVersion++
+                    tab = "Servers"
+                    importCandidate = null
+                    Toast.makeText(context, "Imported ${cfg.profileName}", Toast.LENGTH_LONG).show()
+                }) { Text("Import") }
+            },
+            dismissButton = { TextButton(onClick = { importCandidate = null }) { Text("Cancel") } }
+        )
+    }
 }
 
 @Composable
@@ -377,6 +475,17 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var notif by remember { mutableStateOf(settings.notifications) }
     var timeout by remember { mutableStateOf(settings.connectTimeoutSec) }
     var keep by remember { mutableStateOf(settings.keepAliveSec) }
+    var awake by remember { mutableStateOf(settings.keepAwake) }
+    val ctx = LocalContext.current
+    val power = remember { ctx.getSystemService(PowerManager::class.java) }
+    var batteryOff by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(ctx.packageName) == true) }
+    // The system dialog is outside this window, so look again while the dialog is open.
+    LaunchedEffect(Unit) {
+        while (true) {
+            batteryOff = power?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+            delay(1500)
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
@@ -390,6 +499,27 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                     Text("Notifications")
                     Switch(checked = notif, onCheckedChange = { notif = it; settings.notifications = it })
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Keep speed up with screen off", Modifier.weight(1f))
+                    Switch(checked = awake, onCheckedChange = { awake = it; settings.keepAwake = it })
+                }
+                Text(
+                    "Holds the CPU awake while connected. Faster in your pocket, but uses more battery. " +
+                        "The VPN also runs as a foreground service, so its notification stays while connected.",
+                    color = Muted, fontSize = 12.sp
+                )
+                OutlinedButton(
+                    enabled = !batteryOff,
+                    onClick = {
+                        try {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+                            )
+                        } catch (_: Exception) {
+                            try { ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) { }
+                        }
+                    }
+                ) { Text(if (batteryOff) "Battery optimization is off" else "Turn off battery optimization") }
                 Text("Connection timeout (seconds)", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(20, 40, 60, 90).forEach { v ->
@@ -408,7 +538,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 }
                 OutlinedButton(onClick = { settings.resetUsage(); usageReset++ }) { Text("Reset data counter") }
                 Text("Changes apply from the next connection.", color = Muted, fontSize = 12.sp)
-                Text("ARBDNEt VPN • Version 1.4.0", color = Muted, fontSize = 12.sp)
+                Text("ARBDNEt VPN • Version 1.6.9", color = Muted, fontSize = 12.sp)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
@@ -425,6 +555,9 @@ private fun HomeScreen(
     txSpeed: Long,
     sessionUsage: Pair<Long, Long>,
     totalUsage: Pair<Long, Long>,
+    pingText: String,
+    pinging: Boolean,
+    onPing: () -> Unit,
     elapsedSec: Long,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -514,6 +647,13 @@ private fun HomeScreen(
             "Total used: ${bytesText(totalUsage.first + totalUsage.second)}  (↓ ${bytesText(totalUsage.first)}  ↑ ${bytesText(totalUsage.second)})",
             fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink
         )
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onPing, enabled = connected && !pinging) {
+            Text(if (pinging) "Testing..." else "Test latency")
+        }
+        if (pingText.isNotBlank()) {
+            Text(pingText, fontSize = 13.sp, color = Muted)
+        }
         Spacer(Modifier.height(18.dp))
         Card(
             Modifier.fillMaxWidth().clickable(onClick = onChooseServer),

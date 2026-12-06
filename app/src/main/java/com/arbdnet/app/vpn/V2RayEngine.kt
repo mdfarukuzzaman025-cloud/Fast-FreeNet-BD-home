@@ -31,12 +31,20 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         const val SOCKS_PORT = 41080
         /** SlowDNS tunnel number i listens on 127.0.0.1:(DNSTT_BASE_PORT + i). */
         private const val DNSTT_BASE_PORT = 41100
-        const val MAX_TUNNELS = 32
+        const val MAX_TUNNELS = 16
+        /** Test inbound for tunnel position k listens on 127.0.0.1:(PROBE_BASE_PORT + k). */
+        private const val PROBE_BASE_PORT = 41300
+        private const val HEALTH_PERIOD_MS = 4000L
+        private const val HEALTH_FAILS = 2
+        private const val HEALTH_TIMEOUT_MS = 20_000
 
         // Shared on purpose: a new engine instance must be able to kill leftovers of an old one.
         @Volatile private var process: Process? = null
         private val tunnelSlots = AtomicReferenceArray<Process?>(MAX_TUNNELS)
         @Volatile private var tunnelCount = 0
+        /** Tunnel i uses resolvers[(i + shift[i]) % size]; the health check bumps the shift to move a tunnel to another resolver. */
+        private val resolverShift = java.util.concurrent.atomic.AtomicIntegerArray(MAX_TUNNELS)
+        @Volatile private var currentResolvers: List<String> = emptyList()
         /** Bumped on every stop so an old watchdog thread notices and ends. */
         @Volatile private var watchGen = 0
 
@@ -128,8 +136,10 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val port: Int
         val target: String
         var extraPorts: List<Int> = emptyList()
+        var dnsPorts: List<Int> = emptyList()
         if (cfg.v2ViaDns) {
             val ports = startDnsttTunnels(cfg, log)
+            dnsPorts = ports
             if (ports.isEmpty()) { killLeftovers(); return@withContext false }
             address = "127.0.0.1"
             port = ports.first()
@@ -144,7 +154,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val workDir = File(context.cacheDir, "xray").apply { mkdirs() }
         val cfgFile = File(workDir, "config.json")
         try {
-            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT, extraPorts))
+            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT, extraPorts, if (cfg.v2ViaDns) PROBE_BASE_PORT else 0))
         } catch (e: Exception) {
             log("ERROR: cannot write Xray config: ${e.message}")
             return@withContext false
@@ -189,6 +199,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
             return@withContext false
         }
         log("Xray ready on 127.0.0.1:$SOCKS_PORT")
+        if (cfg.v2ViaDns) startHealthLoop(dnsPorts, log)
         true
     }
 
@@ -220,7 +231,9 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         tunnelCount = n
         val limiter = LineLimiter(log, max = if (n > 1) 40 else 20)
         val latches = List(n) { CountDownLatch(1) }
-        val resolverOf = { i: Int -> resolvers[i % resolvers.size] }
+        currentResolvers = resolvers
+        for (i in 0 until MAX_TUNNELS) resolverShift.set(i, 0)
+        val resolverOf = { i: Int -> resolvers[(i + resolverShift.get(i)) % resolvers.size] }
         for (i in 0 until n) {
             launchTunnel(bin, i, n, resolverOf(i), key, domain, limiter, latches[i], log)
         }
@@ -261,6 +274,50 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         return alive.map { DNSTT_BASE_PORT + it }
     }
 
+    /**
+     * Keeps the speed steady over time: tests one tunnel at a time (a small generate_204 request through
+     * that tunnel only). A tunnel that fails HEALTH_FAILS checks in a row is killed; the watchdog starts it
+     * again, on the next resolver of the list if there is more than one.
+     */
+    private fun startHealthLoop(ports: List<Int>, log: (String) -> Unit) {
+        if (ports.isEmpty()) return
+        val gen = watchGen
+        val fails = IntArray(ports.size)
+        thread(isDaemon = true, name = "tunnel-health") {
+            try { Thread.sleep(20_000) } catch (_: InterruptedException) { return@thread } // let the tunnels warm up
+            var k = 0
+            while (gen == watchGen) {
+                val pos = k % ports.size
+                k++
+                val idx = ports[pos] - DNSTT_BASE_PORT
+                val ok = try {
+                    LatencyTest.once(PROBE_BASE_PORT + pos, HEALTH_TIMEOUT_MS)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                if (gen != watchGen) return@thread
+                if (ok) {
+                    fails[pos] = 0
+                } else {
+                    fails[pos]++
+                    if (fails[pos] >= HEALTH_FAILS) {
+                        fails[pos] = 0
+                        val rs = currentResolvers
+                        var msg = "Tunnel #$idx did not answer $HEALTH_FAILS checks in a row; restarting it"
+                        if (rs.size > 1) {
+                            val shift = resolverShift.incrementAndGet(idx)
+                            msg += " on resolver ${rs[(idx + shift) % rs.size]}"
+                        }
+                        log(msg)
+                        try { tunnelSlots.get(idx)?.destroyForcibly() } catch (_: Throwable) { }
+                    }
+                }
+                try { Thread.sleep(HEALTH_PERIOD_MS) } catch (_: InterruptedException) { return@thread }
+            }
+        }
+    }
+
     private fun launchTunnel(
         bin: File, i: Int, total: Int, resolver: String, key: String, domain: String,
         limiter: LineLimiter, ready: CountDownLatch, log: (String) -> Unit
@@ -271,6 +328,8 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
             ).redirectErrorStream(true)
             // Many tunnels: one Go thread each is enough and keeps CPU and battery use down.
             pb.environment()["GOMAXPROCS"] = if (total > 2) "1" else "2"
+            // Many tunnels: ask Go to keep each process small so memory stays steady over hours.
+            if (total > 2) pb.environment()["GOMEMLIMIT"] = "40MiB"
             val p = pb.start()
             tunnelSlots.set(i, p)
             val prefix = if (total > 1) "dnstt#$i" else "dnstt"
