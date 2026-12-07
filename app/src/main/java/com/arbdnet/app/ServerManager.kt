@@ -213,8 +213,30 @@ fun ServerManagerScreen(
                 modifier = Modifier.weight(1f)
             ) { Text("Create / Draft") }
         }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = cm.primaryClip
+                val raw = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(context).toString() else ""
+                val json = if (raw.contains('{') && raw.contains('}')) raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1) else raw
+                val cfg = parseImport(json)
+                if (cfg == null) {
+                    Toast.makeText(context, "Clipboard has no ARBDNEt config. Copy the config text first.", Toast.LENGTH_LONG).show()
+                } else {
+                    profiles.add(cfg)
+                    onSave(profiles.toList())
+                    Toast.makeText(
+                        context,
+                        if (cfg.draft) "Pasted as draft: complete the missing fields" else "Pasted ${cfg.profileName}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Paste config from clipboard") }
         Spacer(Modifier.height(14.dp))
-        if (profiles.isEmpty()) Text("No server added yet. Tap Create / Draft or Import Config.")
+        if (profiles.isEmpty()) Text("No server added yet. Tap Create / Draft, Import Config or Paste.")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(profiles, key = { it.id }) { p ->
                 val v2 = p.kind == ProfileKind.V2RAY

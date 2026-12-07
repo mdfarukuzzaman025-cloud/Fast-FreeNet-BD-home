@@ -65,8 +65,30 @@ class MainActivity : ComponentActivity() {
     /** A .arbdnet file the person opened from a file manager or chat app; the screen turns it into an import prompt. */
     val incomingFile = mutableStateOf<Uri?>(null)
 
+    /** A config shared as plain text (WhatsApp / Telegram message): same import prompt. */
+    val incomingText = mutableStateOf<String?>(null)
+
     private fun handleIncoming(i: Intent?) {
-        if (i?.action == Intent.ACTION_VIEW) i.data?.let { incomingFile.value = it }
+        if (i == null) return
+        when (i.action) {
+            Intent.ACTION_VIEW -> {
+                val u = i.data ?: i.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                TunnelVpnService.appendLog("Opened a file with this app (type: ${i.type})")
+                if (u != null) incomingFile.value = u
+            }
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val stream: Uri? = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    i.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                val u = stream ?: i.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                TunnelVpnService.appendLog("Shared to this app (type: ${i.type})")
+                if (u != null) incomingFile.value = u
+                else i.getStringExtra(Intent.EXTRA_TEXT)?.let { incomingText.value = it }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -198,9 +220,26 @@ private fun ARBDNetApp(activity: MainActivity) {
         val uri = incoming ?: return@LaunchedEffect
         val text = withContext(Dispatchers.IO) { readSmallText(context, uri) }
         activity.incomingFile.value = null
-        val cfg = text?.let { parseImport(it) }
+        if (text == null) {
+            Toast.makeText(context, "Could not read the file. Try Servers > Import Config, or Paste.", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        val cfg = parseImport(text)
         if (cfg == null) {
             Toast.makeText(context, "Not a valid .arbdnet file", Toast.LENGTH_LONG).show()
+        } else {
+            importCandidate = cfg
+        }
+    }
+    val incomingTxt by activity.incomingText
+    LaunchedEffect(incomingTxt) {
+        val raw = incomingTxt ?: return@LaunchedEffect
+        activity.incomingText.value = null
+        // Chat apps may add words around the config: use the part between the first { and the last }.
+        val json = if (raw.contains('{') && raw.contains('}')) raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1) else raw
+        val cfg = parseImport(json)
+        if (cfg == null) {
+            Toast.makeText(context, "That text is not an ARBDNEt config", Toast.LENGTH_LONG).show()
         } else {
             importCandidate = cfg
         }

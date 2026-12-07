@@ -207,3 +207,12 @@ Goal: faster AND steadier SlowDNS + V2Ray. Built from the logs of a 12-tunnel ru
 Unverified: compile; that "opening stream:" lines are a good stuck signal on every resolver (a tunnel that gets no new connections prints nothing);
 that moving tunnels actually raises speed; the 20-minute / 3-in-90-s thresholds were chosen from one log.
 Not changed: the Home Download/Upload labels (they may be swapped for V2Ray; check by downloading a big file and watching which one grows).
+
+--- v1.7.1 (NOT yet built or tested on a phone) ---
+Opening a .arbdnet config from outside the app was reported not to list ARBDNEt. More ways in:
+- Manifest: file:// filters (older file managers), BROWSABLE on the content filter, and a Share filter (ACTION_SEND, any type).
+  In any file manager or chat app: pick the file > Share > ARBDNEt VPN.
+- MainActivity: handles Share (file or plain text), reads clipData as well as the data address, clearer error toasts, and writes
+  "Opened a file with this app (type: ...)" / "Shared to this app (type: ...)" to the Logs, so we can see what the other app sends.
+- Servers: "Paste config from clipboard" button (copy the config text from a message, tap it).
+Unverified: compile; why "Open with" did not list the app before. If it still does not, the Logs line shows the file type the other app sends.
