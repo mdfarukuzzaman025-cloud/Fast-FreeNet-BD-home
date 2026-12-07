@@ -14,6 +14,29 @@ class SettingsStore(context: Context) {
         get() = p.getBoolean("notifications", true)
         set(v) { p.edit().putBoolean("notifications", v).apply() }
 
+    /** Resolvers that recently left SlowDNS tunnels stuck are skipped for this long. */
+    private val badResolverMs = 20L * 60 * 1000
+
+    private fun loadBadResolvers(): Map<String, Long> {
+        val now = System.currentTimeMillis()
+        val out = LinkedHashMap<String, Long>()
+        for (part in (p.getString("bad_resolvers", "") ?: "").split(';')) {
+            val kv = part.split('=')
+            if (kv.size != 2) continue
+            val t = kv[1].toLongOrNull() ?: continue
+            if (now - t in 0..badResolverMs) out[kv[0]] = t
+        }
+        return out
+    }
+
+    fun badResolvers(): Set<String> = loadBadResolvers().keys
+
+    fun markBadResolver(resolver: String) {
+        val m = LinkedHashMap(loadBadResolvers())
+        m[resolver] = System.currentTimeMillis()
+        p.edit().putString("bad_resolvers", m.entries.joinToString(";") { "${it.key}=${it.value}" }).apply()
+    }
+
     /** Hold a partial wake lock while connected so the speed stays up with the screen off. */
     var keepAwake: Boolean
         get() = p.getBoolean("keep_awake", true)

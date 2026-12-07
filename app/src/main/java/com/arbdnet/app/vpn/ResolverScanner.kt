@@ -76,17 +76,31 @@ object ResolverScanner {
         results.sortedWith(compareByDescending<Result> { it.isGood }.thenByDescending { it.ok }.thenBy { it.medianMs })
     }
 
-    private fun probe(resolver: String, source: String, domain: String): Result {
+    /**
+     * Quick check used when connecting: 2 queries per resolver, in parallel, at most about 3 seconds.
+     * The resolver strings are returned exactly as given; the fastest answering ones come first.
+     */
+    suspend fun check(domain: String, resolvers: List<String>): List<Result> = withContext(Dispatchers.IO) {
+        val dom = domain.trim().trim('.')
+        coroutineScope {
+            resolvers.map { r -> async { probe(r, "", dom, queries = 2, timeoutMs = 1500) } }.awaitAll()
+        }.sortedWith(compareByDescending<Result> { it.ok >= 1 }.thenBy { it.medianMs })
+    }
+
+    private fun probe(
+        resolver: String, source: String, domain: String,
+        queries: Int = QUERIES, timeoutMs: Int = TIMEOUT_MS
+    ): Result {
         val host = resolver.substringBefore(":")
         val port = if (resolver.contains(":")) resolver.substringAfter(":").toIntOrNull() ?: 53 else 53
         val times = ArrayList<Long>()
         try {
             val addr = InetAddress.getByName(host)
             DatagramSocket().use { s ->
-                s.soTimeout = TIMEOUT_MS
+                s.soTimeout = timeoutMs
                 s.connect(addr, port)
                 val buf = ByteArray(4096)
-                for (i in 0 until QUERIES) {
+                for (i in 0 until queries) {
                     val id = rnd.nextInt(65536)
                     val name = randomLabel() + "." + domain
                     val q = buildQuery(id, name)
@@ -110,7 +124,7 @@ object ResolverScanner {
         } catch (_: Exception) { }
         times.sort()
         val median = if (times.isEmpty()) Long.MAX_VALUE else times[times.size / 2]
-        return Result(resolver, source, times.size, QUERIES, median)
+        return Result(resolver, source, times.size, queries, median)
     }
 
     private fun randomLabel(): String {

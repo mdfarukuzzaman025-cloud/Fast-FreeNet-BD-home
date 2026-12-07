@@ -187,3 +187,23 @@ Unverified: compile; that Xray accepts the probe inbounds; whether the 4 s probe
 Fixed crash "RemoteServiceException: Bad notification for startForeground" right after connecting (introduced in v1.6.7):
 startForeground() was called before the notification channel existed (the channel used to be created only by notify()).
 showConnectedNotification() now calls notificationManager() first, which creates the channel.
+
+--- v1.6.11 (NOT yet built or tested on a phone) ---
+After v1.6.9 the user reported speed not better and falling. Two things added in 1.6.9 are suspects, neither proven:
+- Tunnel health check: now a Settings switch "Auto-restart stuck tunnels (experimental)", OFF by default, so the default
+  behaviour is the same as v1.6.5 in this respect. When on it is less eager: one probe every 6 s, 3 failed checks in a row,
+  25 s timeout. The probe inbounds are only added to the Xray config when the switch is on.
+- GOMEMLIMIT=40MiB for dnstt (Go can spend a lot of CPU on garbage collection when it gets close to the limit): removed.
+
+--- v1.7.0 (NOT yet built or tested on a phone) ---
+Goal: faster AND steadier SlowDNS + V2Ray. Built from the logs of a 12-tunnel run: tunnels on 3 of 6 resolvers got stuck again and again
+("opening stream: timeout"), the probe-based health check noticed slowly and moved tunnels from one bad resolver to the next.
+- Connect: resolver list is checked first (2 queries each, parallel, about 3 s max); resolvers with no answer are left out, fastest first;
+  resolvers that left tunnels stuck in the last 20 minutes (saved) are skipped.
+- Running: stuck tunnels are found from dnstt's own output (3 x "opening stream:" failures within 90 s), with no test traffic. The tunnel moves to
+  the best other resolver (fewest stuck tunnels, then fewest tunnels). When a 2nd tunnel gets stuck on the same resolver, that resolver is bad:
+  its other tunnels move at once and it is skipped for 20 minutes.
+- Removed: the probe-based health check, its Settings switch and the extra Xray test inbounds.
+Unverified: compile; that "opening stream:" lines are a good stuck signal on every resolver (a tunnel that gets no new connections prints nothing);
+that moving tunnels actually raises speed; the 20-minute / 3-in-90-s thresholds were chosen from one log.
+Not changed: the Home Download/Upload labels (they may be swapped for V2Ray; check by downloading a big file and watching which one grows).

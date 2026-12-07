@@ -2,6 +2,7 @@ package com.arbdnet.app.vpn
 
 import android.content.Context
 import android.os.SystemClock
+import com.arbdnet.app.data.SettingsStore
 import com.arbdnet.app.data.TunnelConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,19 +33,24 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         /** SlowDNS tunnel number i listens on 127.0.0.1:(DNSTT_BASE_PORT + i). */
         private const val DNSTT_BASE_PORT = 41100
         const val MAX_TUNNELS = 16
-        /** Test inbound for tunnel position k listens on 127.0.0.1:(PROBE_BASE_PORT + k). */
-        private const val PROBE_BASE_PORT = 41300
-        private const val HEALTH_PERIOD_MS = 4000L
-        private const val HEALTH_FAILS = 2
-        private const val HEALTH_TIMEOUT_MS = 20_000
+        // A tunnel is "stuck" when dnstt reports STUCK_HITS failed stream openings within STUCK_WINDOW_MS.
+        private const val STUCK_HITS = 3
+        private const val STUCK_WINDOW_MS = 90_000L
+        private const val RESTART_COOLDOWN_MS = 30_000L
+        /** After this many stuck tunnels on one resolver, the resolver counts as bad. */
+        private const val BAD_AFTER = 2
+
+        // Which resolver each tunnel uses now, and how many tunnels got stuck on each resolver. Guarded by poolLock.
+        private val poolLock = Any()
+        private val tunnelResolver = arrayOfNulls<String>(MAX_TUNNELS)
+        private val stuckCount = HashMap<String, Int>()
+        private var poolResolvers: List<String> = emptyList()
+        private val lastRestart = LongArray(MAX_TUNNELS)
 
         // Shared on purpose: a new engine instance must be able to kill leftovers of an old one.
         @Volatile private var process: Process? = null
         private val tunnelSlots = AtomicReferenceArray<Process?>(MAX_TUNNELS)
         @Volatile private var tunnelCount = 0
-        /** Tunnel i uses resolvers[(i + shift[i]) % size]; the health check bumps the shift to move a tunnel to another resolver. */
-        private val resolverShift = java.util.concurrent.atomic.AtomicIntegerArray(MAX_TUNNELS)
-        @Volatile private var currentResolvers: List<String> = emptyList()
         /** Bumped on every stop so an old watchdog thread notices and ends. */
         @Volatile private var watchGen = 0
 
@@ -136,10 +142,8 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val port: Int
         val target: String
         var extraPorts: List<Int> = emptyList()
-        var dnsPorts: List<Int> = emptyList()
         if (cfg.v2ViaDns) {
             val ports = startDnsttTunnels(cfg, log)
-            dnsPorts = ports
             if (ports.isEmpty()) { killLeftovers(); return@withContext false }
             address = "127.0.0.1"
             port = ports.first()
@@ -154,7 +158,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val workDir = File(context.cacheDir, "xray").apply { mkdirs() }
         val cfgFile = File(workDir, "config.json")
         try {
-            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT, extraPorts, if (cfg.v2ViaDns) PROBE_BASE_PORT else 0))
+            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT, extraPorts))
         } catch (e: Exception) {
             log("ERROR: cannot write Xray config: ${e.message}")
             return@withContext false
@@ -199,7 +203,6 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
             return@withContext false
         }
         log("Xray ready on 127.0.0.1:$SOCKS_PORT")
-        if (cfg.v2ViaDns) startHealthLoop(dnsPorts, log)
         true
     }
 
@@ -210,30 +213,65 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
 
     /**
      * Starts the DNSTT client(s) for SlowDNS + V2Ray profiles: [TunnelConfig.dnsTunnels] separate
-     * processes, tunnel i on 127.0.0.1:(DNSTT_BASE_PORT + i), using the resolver list in turn.
+     * processes, tunnel i on 127.0.0.1:(DNSTT_BASE_PORT + i).
+     *
+     * Resolvers: the list is checked first (2 quick queries each); resolvers that do not answer, or
+     * that left tunnels stuck in the last 20 minutes, are left out, and the fastest come first.
+     * Later, a tunnel that gets stuck is moved to the best other resolver (see onTunnelStuck).
      * Returns the local ports of the tunnels that started; empty means failure.
      */
-    private fun startDnsttTunnels(cfg: TunnelConfig, log: (String) -> Unit): List<Int> {
+    private suspend fun startDnsttTunnels(cfg: TunnelConfig, log: (String) -> Unit): List<Int> {
         val key = cfg.dnsPublicKey.filter { !it.isWhitespace() }
         val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
-        val resolvers = cfg.resolverList()
+        val all = cfg.resolverList()
         val n = cfg.dnsTunnels.coerceIn(1, MAX_TUNNELS)
         val bin = File(context.applicationInfo.nativeLibraryDir, "libdnstt.so")
         if (!bin.exists()) {
             log("ERROR: DNSTT binary not found at ${bin.path} (CPU not supported by this build?)")
             return emptyList()
         }
-        if (resolvers.isEmpty()) { log("ERROR: no DNS resolver set"); return emptyList() }
+        if (all.isEmpty()) { log("ERROR: no DNS resolver set"); return emptyList() }
+
+        // 1) leave out resolvers that failed recently
+        val avoid = SettingsStore(context).badResolvers()
+        var usable = all.filter { it !in avoid }
+        if (usable.size < all.size) {
+            if (usable.isEmpty()) {
+                usable = all
+                log("All resolvers left tunnels stuck recently; trying them again.")
+            } else {
+                log("Skipping resolvers that left tunnels stuck in the last 20 minutes: ${all.filter { it in avoid }.joinToString(", ") { it.removeSuffix(":53") }}")
+            }
+        }
+        // 2) leave out resolvers that do not answer now; fastest first
+        if (usable.size > 1) {
+            val res = ResolverScanner.check(domain, usable)
+            val answered = res.filter { it.ok >= 1 }
+            if (answered.isEmpty()) {
+                log("Resolver check got no answers (no internet?); using the list as it is.")
+            } else {
+                val silent = res.filter { it.ok == 0 }
+                if (silent.isNotEmpty()) log("No answer from ${silent.joinToString(", ") { it.resolver.removeSuffix(":53") }}; not using them.")
+                usable = answered.map { it.resolver }
+                log("Resolvers: " + answered.joinToString(", ") { "${it.resolver.removeSuffix(":53")} ${it.medianMs} ms" })
+            }
+        }
         log(
-            if (n == 1) "Starting DNSTT: resolver=${resolvers[0]} domain=$domain"
-            else "Starting $n DNSTT tunnels over ${resolvers.size} resolver(s): ${resolvers.joinToString(", ")} domain=$domain"
+            if (n == 1) "Starting DNSTT: resolver=${usable[0]} domain=$domain"
+            else "Starting $n DNSTT tunnels over ${usable.size} resolver(s) domain=$domain"
         )
+        synchronized(poolLock) {
+            poolResolvers = usable
+            stuckCount.clear()
+            for (i in 0 until MAX_TUNNELS) {
+                tunnelResolver[i] = if (i < n) usable[i % usable.size] else null
+                lastRestart[i] = 0L
+            }
+        }
         tunnelCount = n
         val limiter = LineLimiter(log, max = if (n > 1) 40 else 20)
         val latches = List(n) { CountDownLatch(1) }
-        currentResolvers = resolvers
-        for (i in 0 until MAX_TUNNELS) resolverShift.set(i, 0)
-        val resolverOf = { i: Int -> resolvers[(i + resolverShift.get(i)) % resolvers.size] }
+        val resolverOf = { i: Int -> synchronized(poolLock) { tunnelResolver[i] } ?: usable[0] }
         for (i in 0 until n) {
             launchTunnel(bin, i, n, resolverOf(i), key, domain, limiter, latches[i], log)
         }
@@ -256,7 +294,8 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         }
         if (n > 1) log("${alive.size} of $n tunnels are running.")
 
-        // Watchdog: a tunnel that dies later is restarted on the same port, so the Xray config stays valid.
+        // Watchdog: a tunnel that dies (or is stopped by onTunnelStuck) is restarted on the same port,
+        // on the resolver it is assigned now, so the Xray config stays valid.
         val gen = watchGen
         thread(isDaemon = true, name = "dnstt-watchdog") {
             while (gen == watchGen) {
@@ -265,8 +304,9 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
                 for (i in alive) {
                     val pr = tunnelSlots.get(i)
                     if (gen == watchGen && (pr == null || !pr.isAlive)) {
-                        log("Tunnel #$i died; restarting on 127.0.0.1:${DNSTT_BASE_PORT + i}")
-                        launchTunnel(bin, i, n, resolverOf(i), key, domain, limiter, CountDownLatch(1), log)
+                        val r = resolverOf(i)
+                        log("Tunnel #$i is restarting on 127.0.0.1:${DNSTT_BASE_PORT + i} via ${r.removeSuffix(":53")}")
+                        launchTunnel(bin, i, n, r, key, domain, limiter, CountDownLatch(1), log)
                     }
                 }
             }
@@ -275,47 +315,52 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
     }
 
     /**
-     * Keeps the speed steady over time: tests one tunnel at a time (a small generate_204 request through
-     * that tunnel only). A tunnel that fails HEALTH_FAILS checks in a row is killed; the watchdog starts it
-     * again, on the next resolver of the list if there is more than one.
+     * Called when tunnel [idx] (process [p]) reported several failed stream openings in a short time,
+     * i.e. its resolver is not carrying the traffic. The tunnel moves to the best other resolver; when
+     * a second tunnel gets stuck on the same resolver, that resolver is treated as bad: its remaining
+     * tunnels move away at once and it is skipped for the next 20 minutes. No test traffic is needed.
      */
-    private fun startHealthLoop(ports: List<Int>, log: (String) -> Unit) {
-        if (ports.isEmpty()) return
-        val gen = watchGen
-        val fails = IntArray(ports.size)
-        thread(isDaemon = true, name = "tunnel-health") {
-            try { Thread.sleep(20_000) } catch (_: InterruptedException) { return@thread } // let the tunnels warm up
-            var k = 0
-            while (gen == watchGen) {
-                val pos = k % ports.size
-                k++
-                val idx = ports[pos] - DNSTT_BASE_PORT
-                val ok = try {
-                    LatencyTest.once(PROBE_BASE_PORT + pos, HEALTH_TIMEOUT_MS)
-                    true
-                } catch (_: Exception) {
-                    false
-                }
-                if (gen != watchGen) return@thread
-                if (ok) {
-                    fails[pos] = 0
-                } else {
-                    fails[pos]++
-                    if (fails[pos] >= HEALTH_FAILS) {
-                        fails[pos] = 0
-                        val rs = currentResolvers
-                        var msg = "Tunnel #$idx did not answer $HEALTH_FAILS checks in a row; restarting it"
-                        if (rs.size > 1) {
-                            val shift = resolverShift.incrementAndGet(idx)
-                            msg += " on resolver ${rs[(idx + shift) % rs.size]}"
-                        }
-                        log(msg)
-                        try { tunnelSlots.get(idx)?.destroyForcibly() } catch (_: Throwable) { }
-                    }
-                }
-                try { Thread.sleep(HEALTH_PERIOD_MS) } catch (_: InterruptedException) { return@thread }
+    private fun onTunnelStuck(idx: Int, p: Process, log: (String) -> Unit) {
+        val now = SystemClock.elapsedRealtime()
+        var msg = ""
+        var others: List<Int> = emptyList()
+        var badResolver: String? = null
+        synchronized(poolLock) {
+            if (tunnelSlots.get(idx) !== p) return            // output of an old process of this tunnel
+            if (now - lastRestart[idx] < RESTART_COOLDOWN_MS) return
+            lastRestart[idx] = now
+            val failed = tunnelResolver[idx]
+            if (failed != null) stuckCount[failed] = (stuckCount[failed] ?: 0) + 1
+            val target = chooseResolver(idx, failed)
+            tunnelResolver[idx] = target
+            msg = "Tunnel #$idx is stuck on ${failed?.removeSuffix(":53")}; moving it to ${target.removeSuffix(":53")}."
+            if (failed != null && (stuckCount[failed] ?: 0) == BAD_AFTER) {
+                badResolver = failed
+                others = (0 until tunnelCount).filter { it != idx && tunnelResolver[it] == failed }
+                for (j in others) { tunnelResolver[j] = chooseResolver(j, failed); lastRestart[j] = now }
             }
         }
+        log(msg)
+        val bad = badResolver
+        if (bad != null) {
+            try { SettingsStore(context).markBadResolver(bad) } catch (_: Throwable) { }
+            log("Resolver ${bad.removeSuffix(":53")} left $BAD_AFTER tunnels stuck: it is skipped for 20 minutes" +
+                (if (others.isNotEmpty()) " and its other tunnels (${others.joinToString { "#$it" }}) are moved now." else "."))
+        }
+        // The watchdog starts them again, on their new resolvers, within a few seconds.
+        try { tunnelSlots.get(idx)?.destroyForcibly() } catch (_: Throwable) { }
+        for (j in others) try { tunnelSlots.get(j)?.destroyForcibly() } catch (_: Throwable) { }
+    }
+
+    /** The resolver (other than [failed], if there is another) with the fewest stuck tunnels, then the fewest tunnels. Call with poolLock held. */
+    private fun chooseResolver(idx: Int, failed: String?): String {
+        val all = poolResolvers
+        if (all.isEmpty()) return failed ?: ""
+        val load = HashMap<String, Int>()
+        for (i in 0 until tunnelCount) if (i != idx) tunnelResolver[i]?.let { load[it] = (load[it] ?: 0) + 1 }
+        val others = all.filter { it != failed }
+        val pool = if (others.isEmpty()) all else others
+        return pool.minByOrNull { (stuckCount[it] ?: 0) * 100 + (load[it] ?: 0) } ?: all[0]
     }
 
     private fun launchTunnel(
@@ -328,15 +373,26 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
             ).redirectErrorStream(true)
             // Many tunnels: one Go thread each is enough and keeps CPU and battery use down.
             pb.environment()["GOMAXPROCS"] = if (total > 2) "1" else "2"
-            // Many tunnels: ask Go to keep each process small so memory stays steady over hours.
-            if (total > 2) pb.environment()["GOMEMLIMIT"] = "40MiB"
             val p = pb.start()
             tunnelSlots.set(i, p)
             val prefix = if (total > 1) "dnstt#$i" else "dnstt"
             thread(isDaemon = true, name = "dnstt-log-$i") {
+                val hitTimes = LongArray(STUCK_HITS)
+                var hitCount = 0
                 try {
                     p.inputStream.bufferedReader().forEachLine {
                         if (it.contains("begin session")) ready.countDown()
+                        if (it.contains("opening stream:")) {
+                            // dnstt could not open a stream through its resolver. STUCK_HITS of these
+                            // within STUCK_WINDOW_MS means the tunnel is not carrying traffic.
+                            val now = SystemClock.elapsedRealtime()
+                            hitTimes[hitCount % STUCK_HITS] = now
+                            hitCount++
+                            if (hitCount >= STUCK_HITS && now - hitTimes[hitCount % STUCK_HITS] <= STUCK_WINDOW_MS) {
+                                hitCount = 0
+                                onTunnelStuck(i, p, log)
+                            }
+                        }
                         // dnstt prints two lines for every connection; browsing makes hundreds per
                         // minute, and each line costs CPU and a file write. Keep everything else.
                         if (it.contains("begin stream") || it.contains("end stream")) return@forEachLine
