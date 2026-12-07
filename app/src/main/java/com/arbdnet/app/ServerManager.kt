@@ -213,30 +213,8 @@ fun ServerManagerScreen(
                 modifier = Modifier.weight(1f)
             ) { Text("Create / Draft") }
         }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = {
-                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                val clip = cm.primaryClip
-                val raw = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(context).toString() else ""
-                val json = if (raw.contains('{') && raw.contains('}')) raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1) else raw
-                val cfg = parseImport(json)
-                if (cfg == null) {
-                    Toast.makeText(context, "Clipboard has no ARBDNEt config. Copy the config text first.", Toast.LENGTH_LONG).show()
-                } else {
-                    profiles.add(cfg)
-                    onSave(profiles.toList())
-                    Toast.makeText(
-                        context,
-                        if (cfg.draft) "Pasted as draft: complete the missing fields" else "Pasted ${cfg.profileName}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("Paste config from clipboard") }
         Spacer(Modifier.height(14.dp))
-        if (profiles.isEmpty()) Text("No server added yet. Tap Create / Draft, Import Config or Paste.")
+        if (profiles.isEmpty()) Text("No server added yet. Tap Create / Draft or Import Config.")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(profiles, key = { it.id }) { p ->
                 val v2 = p.kind == ProfileKind.V2RAY
@@ -598,12 +576,17 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                         Field("SlowDNS NS Domain", ns) { ns = it }
                         Field("SlowDNS Public Key (64 hex)", key, singleLine = false) { key = it }
                         Field("DNS Resolver (e.g. 8.8.8.8)", resolver) { resolver = it }
+                        Field("Extra resolvers (optional, one per line)", extraResolvers, singleLine = false) { extraResolvers = it }
+                        Text(
+                            "With Resolver relay on (Settings, default), DNSTT spreads its queries over ALL resolvers listed here at once and " +
+                                "stops using one that slows down or stops answering. 4 to 8 good resolvers is a sensible range. Works for SSH and V2Ray, with any SlowDNS server.",
+                            fontSize = 12.sp, color = Color(0xFF596273)
+                        )
                         if (!isSsh) {
-                            Field("Extra resolvers (optional, one per line)", extraResolvers, singleLine = false) { extraResolvers = it }
                             Field("Parallel tunnels (1-16, default 2)", tunnels) { tunnels = it }
                             Text(
-                                "Each tunnel is a separate DNSTT connection; connections are shared round-robin between them. Tunnels use the resolvers in turn. " +
-                                    "More tunnels can be faster, but use more battery and RAM, and a slow or blocked resolver slows its share of connections. Try 2, 4, 8, 12 and keep what is fastest and steadiest. Tunnels that stop answering are restarted automatically.",
+                                "Each tunnel is a separate DNSTT connection; connections are shared round-robin between them. With Resolver relay on, every tunnel uses all resolvers above, so 2 to 4 tunnels is usually enough. " +
+                                    "Without the relay, tunnels use the resolvers in turn and a slow or blocked resolver slows its share of connections. More tunnels use more battery and RAM. Tunnels that stop answering are restarted automatically.",
                                 fontSize = 12.sp, color = Color(0xFF596273)
                             )
                         }
@@ -617,7 +600,9 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                                     scanning = true
                                     scanInfo = "Scanning resolvers, about 20 to 30 seconds..."
                                     val mine = listOf(resolver) + extraResolvers.split('\n', ',', ';', ' ', '\t')
-                                    val wanted = if (isSsh) 1 else (tunnels.trim().toIntOrNull() ?: 1).coerceIn(1, 12)
+                                    val relayOn = com.arbdnet.app.data.SettingsStore(scanCtx).resolverRelay
+                                    // With the relay every resolver is used by every tunnel, so fill up to 8 good ones.
+                                    val wanted = if (relayOn) 8 else if (isSsh) 1 else (tunnels.trim().toIntOrNull() ?: 1).coerceIn(1, 12)
                                     scanScope.launch {
                                         val res = ResolverScanner.scan(scanCtx, dom, mine)
                                         val good = res.filter { it.isGood }
@@ -626,7 +611,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                                         } else {
                                             val pick = good.take(wanted)
                                             resolver = pick[0].resolver
-                                            if (!isSsh) extraResolvers = pick.drop(1).joinToString("\n") { it.resolver }
+                                            if (!isSsh || relayOn) extraResolvers = pick.drop(1).joinToString("\n") { it.resolver }
                                             scanInfo = "Best resolvers (filled in above):\n" +
                                                 good.take(8).joinToString("\n") { r ->
                                                     "${r.resolver}  ${r.medianMs} ms  (${r.ok}/${r.sent}, ${r.source})"

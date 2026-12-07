@@ -47,6 +47,10 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         private var poolResolvers: List<String> = emptyList()
         private val lastRestart = LongArray(MAX_TUNNELS)
 
+        /** True while the tunnels talk to local UDP relays (spreading queries over all resolvers) instead of one resolver each. */
+        @Volatile private var relayMode = false
+        @Volatile private var relayResolvers: List<UdpRelay.Resolver> = emptyList()
+
         // Shared on purpose: a new engine instance must be able to kill leftovers of an old one.
         @Volatile private var process: Process? = null
         private val tunnelSlots = AtomicReferenceArray<Process?>(MAX_TUNNELS)
@@ -65,6 +69,8 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
 
         fun killLeftovers() {
             watchGen++
+            UdpRelay.closeAll()
+            relayMode = false
             val all = ArrayList<Process>()
             process?.let { all.add(it) }
             process = null
@@ -217,7 +223,8 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
      *
      * Resolvers: the list is checked first (2 quick queries each); resolvers that do not answer, or
      * that left tunnels stuck in the last 20 minutes, are left out, and the fastest come first.
-     * Later, a tunnel that gets stuck is moved to the best other resolver (see onTunnelStuck).
+     * With the resolver relay (default, 2+ resolvers) every tunnel uses all resolvers through a local UDP relay;
+     * otherwise a tunnel that gets stuck is moved to the best other resolver (see onTunnelStuck).
      * Returns the local ports of the tunnels that started; empty means failure.
      */
     private suspend fun startDnsttTunnels(cfg: TunnelConfig, log: (String) -> Unit): List<Int> {
@@ -256,15 +263,36 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
                 log("Resolvers: " + answered.joinToString(", ") { "${it.resolver.removeSuffix(":53")} ${it.medianMs} ms" })
             }
         }
+        // Resolver relay: each tunnel's dnstt-client talks to a local UDP relay that spreads its queries over ALL
+        // usable resolvers (stock dnstt, any server). One session then uses every resolver at once, and a slow or
+        // dead resolver is dropped inside the relay within seconds, with no tunnel restart.
+        var relayOn = false
+        if (SettingsStore(context).resolverRelay && usable.size >= 2) {
+            val rs = UdpRelay.parse(usable)
+            if (rs.size >= 2) {
+                try {
+                    for (i in 0 until n) UdpRelay(UdpRelay.BASE_PORT + i, rs, UdpRelay.Sink { log(it) }).start()
+                    relayResolvers = rs
+                    relayOn = true
+                } catch (e: Exception) {
+                    UdpRelay.closeAll()
+                    log("Resolver relay could not start (${e.message}); using one resolver per tunnel instead.")
+                }
+            }
+        }
+        relayMode = relayOn
         log(
-            if (n == 1) "Starting DNSTT: resolver=${usable[0]} domain=$domain"
+            if (relayOn) "Starting $n DNSTT tunnel(s) through the resolver relay over ${relayResolvers.size} resolvers, domain=$domain"
+            else if (n == 1) "Starting DNSTT: resolver=${usable[0]} domain=$domain"
             else "Starting $n DNSTT tunnels over ${usable.size} resolver(s) domain=$domain"
         )
         synchronized(poolLock) {
             poolResolvers = usable
             stuckCount.clear()
             for (i in 0 until MAX_TUNNELS) {
-                tunnelResolver[i] = if (i < n) usable[i % usable.size] else null
+                tunnelResolver[i] = if (i < n) {
+                    if (relayOn) "127.0.0.1:${UdpRelay.BASE_PORT + i}" else usable[i % usable.size]
+                } else null
                 lastRestart[i] = 0L
             }
         }
@@ -298,9 +326,12 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         // on the resolver it is assigned now, so the Xray config stays valid.
         val gen = watchGen
         thread(isDaemon = true, name = "dnstt-watchdog") {
+            var tick = 0
             while (gen == watchGen) {
                 try { Thread.sleep(3000) } catch (_: InterruptedException) { return@thread }
                 if (gen != watchGen) return@thread
+                tick++
+                if (relayMode && tick % 20 == 0) log("Resolvers: " + UdpRelay.summary(relayResolvers)) // about once a minute
                 for (i in alive) {
                     val pr = tunnelSlots.get(i)
                     if (gen == watchGen && (pr == null || !pr.isAlive)) {
@@ -321,6 +352,19 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
      * tunnels move away at once and it is skipped for the next 20 minutes. No test traffic is needed.
      */
     private fun onTunnelStuck(idx: Int, p: Process, log: (String) -> Unit) {
+        if (relayMode) {
+            // The relay already steers queries away from bad resolvers, so a stuck session is restarted on the
+            // same relay (fresh DNSTT session); there is no resolver to move it to.
+            val t = SystemClock.elapsedRealtime()
+            synchronized(poolLock) {
+                if (tunnelSlots.get(idx) !== p) return
+                if (t - lastRestart[idx] < RESTART_COOLDOWN_MS) return
+                lastRestart[idx] = t
+            }
+            log("Tunnel #$idx stopped carrying traffic; restarting it. Resolvers: ${UdpRelay.summary(relayResolvers)}")
+            try { p.destroyForcibly() } catch (_: Throwable) { }
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         var msg = ""
         var others: List<Int> = emptyList()

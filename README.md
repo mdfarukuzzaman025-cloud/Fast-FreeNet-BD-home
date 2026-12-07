@@ -1,4 +1,4 @@
-# ARBDNEt VPN v1.5.0 - Android Studio project
+# ARBDNEt VPN v1.7.1 - Android Studio project
 
 Android VPN client with two engines, chosen by the selected server's type:
 
@@ -14,7 +14,9 @@ Both feed `hev-socks5-tunnel` through `127.0.0.1:41080`, which reads the Android
 - Servers: create, edit, delete, drafts, import/export `.arbdnet`; SSH + SlowDNS and V2Ray are labeled separately
 - Encrypted profile storage (Android Keystore AES-GCM)
 - Logs with copy/clear, crash diagnostics
-- Settings: auto reconnect, timeout, keep alive, notifications
+- Settings: auto reconnect, timeout, keep alive, notifications, resolver relay
+- Resolver relay (default ON): stock dnstt talks to a local UDP relay that spreads its queries over all resolvers (SSH and V2Ray), see `UdpRelay.java`
+  Test of the relay logic without a phone: `tools/relay-test/README.txt`
 
 ## Build
 Use the GitHub Actions workflow (`.github/workflows/build.yml`). It builds dnstt, Xray-core (pinned tag) and

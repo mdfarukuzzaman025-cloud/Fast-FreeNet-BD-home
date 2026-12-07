@@ -65,30 +65,8 @@ class MainActivity : ComponentActivity() {
     /** A .arbdnet file the person opened from a file manager or chat app; the screen turns it into an import prompt. */
     val incomingFile = mutableStateOf<Uri?>(null)
 
-    /** A config shared as plain text (WhatsApp / Telegram message): same import prompt. */
-    val incomingText = mutableStateOf<String?>(null)
-
     private fun handleIncoming(i: Intent?) {
-        if (i == null) return
-        when (i.action) {
-            Intent.ACTION_VIEW -> {
-                val u = i.data ?: i.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-                TunnelVpnService.appendLog("Opened a file with this app (type: ${i.type})")
-                if (u != null) incomingFile.value = u
-            }
-            Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                val stream: Uri? = if (android.os.Build.VERSION.SDK_INT >= 33) {
-                    i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    i.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-                val u = stream ?: i.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-                TunnelVpnService.appendLog("Shared to this app (type: ${i.type})")
-                if (u != null) incomingFile.value = u
-                else i.getStringExtra(Intent.EXTRA_TEXT)?.let { incomingText.value = it }
-            }
-        }
+        if (i?.action == Intent.ACTION_VIEW) i.data?.let { incomingFile.value = it }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -220,26 +198,9 @@ private fun ARBDNetApp(activity: MainActivity) {
         val uri = incoming ?: return@LaunchedEffect
         val text = withContext(Dispatchers.IO) { readSmallText(context, uri) }
         activity.incomingFile.value = null
-        if (text == null) {
-            Toast.makeText(context, "Could not read the file. Try Servers > Import Config, or Paste.", Toast.LENGTH_LONG).show()
-            return@LaunchedEffect
-        }
-        val cfg = parseImport(text)
+        val cfg = text?.let { parseImport(it) }
         if (cfg == null) {
             Toast.makeText(context, "Not a valid .arbdnet file", Toast.LENGTH_LONG).show()
-        } else {
-            importCandidate = cfg
-        }
-    }
-    val incomingTxt by activity.incomingText
-    LaunchedEffect(incomingTxt) {
-        val raw = incomingTxt ?: return@LaunchedEffect
-        activity.incomingText.value = null
-        // Chat apps may add words around the config: use the part between the first { and the last }.
-        val json = if (raw.contains('{') && raw.contains('}')) raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1) else raw
-        val cfg = parseImport(json)
-        if (cfg == null) {
-            Toast.makeText(context, "That text is not an ARBDNEt config", Toast.LENGTH_LONG).show()
         } else {
             importCandidate = cfg
         }
@@ -515,6 +476,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var timeout by remember { mutableStateOf(settings.connectTimeoutSec) }
     var keep by remember { mutableStateOf(settings.keepAliveSec) }
     var awake by remember { mutableStateOf(settings.keepAwake) }
+    var relay by remember { mutableStateOf(settings.resolverRelay) }
     val ctx = LocalContext.current
     val power = remember { ctx.getSystemService(PowerManager::class.java) }
     var batteryOff by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(ctx.packageName) == true) }
@@ -545,6 +507,16 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 Text(
                     "Holds the CPU awake while connected. Faster in your pocket, but uses more battery. " +
                         "The VPN also runs as a foreground service, so its notification stays while connected.",
+                    color = Muted, fontSize = 12.sp
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Resolver relay (faster, steadier)", Modifier.weight(1f))
+                    Switch(checked = relay, onCheckedChange = { relay = it; settings.resolverRelay = it })
+                }
+                Text(
+                    "SlowDNS sends its DNS queries through a small local relay that shares them over ALL your resolvers " +
+                        "(add several in the server editor) and stops using a resolver that slows down or stops answering, " +
+                        "so one download can use every resolver at once. Works with any SlowDNS server. Takes effect on the next connect.",
                     color = Muted, fontSize = 12.sp
                 )
                 OutlinedButton(

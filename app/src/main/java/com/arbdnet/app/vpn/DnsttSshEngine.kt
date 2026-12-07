@@ -36,6 +36,7 @@ class DnsttSshEngine(private val context: Context) : TunnelEngine {
 
         /** Stops SOCKS, SSH and the DNSTT process, and waits briefly for the process to exit. */
         fun killLeftovers() {
+            UdpRelay.closeAll()
             try { socks?.stop() } catch (_: Exception) { }
             socks = null
             try { session?.disconnect() } catch (_: Exception) { }
@@ -74,11 +75,39 @@ class DnsttSshEngine(private val context: Context) : TunnelEngine {
             return@withContext false
         }
 
-        log("Starting DNSTT: resolver=$resolver domain=$domain")
+        // Resolver relay (see UdpRelay): with 2+ resolvers in the profile, the single SSH tunnel uses all of them.
+        var dnsttResolver = resolver
+        val listed = cfg.resolverList()
+        if (settings.resolverRelay && listed.size >= 2) {
+            try {
+                var usable = listed
+                val res = ResolverScanner.check(domain, listed)
+                val answered = res.filter { it.ok >= 1 }
+                if (answered.isNotEmpty()) {
+                    val silent = res.filter { it.ok == 0 }
+                    if (silent.isNotEmpty()) log("No answer from ${silent.joinToString(", ") { it.resolver.removeSuffix(":53") }}; not using them.")
+                    usable = answered.map { it.resolver }
+                    log("Resolvers: " + answered.joinToString(", ") { "${it.resolver.removeSuffix(":53")} ${it.medianMs} ms" })
+                }
+                val rs = UdpRelay.parse(usable)
+                if (rs.size >= 2) {
+                    UdpRelay(UdpRelay.BASE_PORT, rs, UdpRelay.Sink { log(it) }).start()
+                    dnsttResolver = "127.0.0.1:${UdpRelay.BASE_PORT}"
+                    log("Resolver relay on: DNSTT uses ${rs.size} resolvers at once.")
+                } else if (rs.size == 1) {
+                    dnsttResolver = usable.first()
+                }
+            } catch (e: Exception) {
+                UdpRelay.closeAll()
+                log("Resolver relay could not start (${e.message}); using the main resolver only.")
+            }
+        }
+
+        log("Starting DNSTT: resolver=$dnsttResolver domain=$domain")
         val ready = java.util.concurrent.CountDownLatch(1)
         try {
             val started = ProcessBuilder(
-                bin.absolutePath, "-udp", resolver, "-pubkey", key, domain, "127.0.0.1:$LOCAL_PORT"
+                bin.absolutePath, "-udp", dnsttResolver, "-pubkey", key, domain, "127.0.0.1:$LOCAL_PORT"
             ).redirectErrorStream(true).start()
             process = started
             thread(isDaemon = true, name = "dnstt-log") {

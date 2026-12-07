@@ -23,7 +23,6 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="content"/>
                 <data android:mimeType="application/x-arbdnet"/>
                 <data android:mimeType="application/octet-stream"/>
@@ -39,31 +38,6 @@
                 <data android:pathPattern=".*\\..*\\.arbdnet"/>
                 <data android:pathPattern=".*\\..*\\..*\\.arbdnet"/>
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.arbdnet"/>
-            </intent-filter>
-            <!-- Filter 3: older file managers send a file:// address instead of content://. -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data android:scheme="file"/>
-                <data android:host="*"/>
-                <data android:mimeType="*/*"/>
-                <data android:pathPattern=".*\\.arbdnet"/>
-                <data android:pathPattern=".*\\..*\\.arbdnet"/>
-                <data android:pathPattern=".*\\..*\\..*\\.arbdnet"/>
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data android:scheme="file"/>
-                <data android:mimeType="application/x-arbdnet"/>
-                <data android:mimeType="application/octet-stream"/>
-            </intent-filter>
-            <!-- Filter 4: Share. In any file manager or chat app: pick the file > Share > ARBDNEt VPN.
-                 This works even when "Open with" does not list the app. Also accepts the config pasted as text. -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <data android:mimeType="*/*"/>
             </intent-filter>
         </activity>
         <service

@@ -42,6 +42,14 @@ class SettingsStore(context: Context) {
         get() = p.getBoolean("keep_awake", true)
         set(v) { p.edit().putBoolean("keep_awake", v).apply() }
 
+    /**
+     * Resolver relay (default ON): dnstt-client talks to a local UDP relay that spreads its DNS queries over all
+     * resolvers of the profile and drops slow or dead ones within seconds. Stock dnstt, works with any server.
+     */
+    var resolverRelay: Boolean
+        get() = p.getBoolean("resolver_relay", true)
+        set(v) { p.edit().putBoolean("resolver_relay", v).apply() }
+
     var connectTimeoutSec: Int
         get() = p.getInt("connect_timeout", 60)
         set(v) { p.edit().putInt("connect_timeout", v).apply() }

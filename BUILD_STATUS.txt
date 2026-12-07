@@ -209,10 +209,25 @@ that moving tunnels actually raises speed; the 20-minute / 3-in-90-s thresholds 
 Not changed: the Home Download/Upload labels (they may be swapped for V2Ray; check by downloading a big file and watching which one grows).
 
 --- v1.7.1 (NOT yet built or tested on a phone) ---
-Opening a .arbdnet config from outside the app was reported not to list ARBDNEt. More ways in:
-- Manifest: file:// filters (older file managers), BROWSABLE on the content filter, and a Share filter (ACTION_SEND, any type).
-  In any file manager or chat app: pick the file > Share > ARBDNEt VPN.
-- MainActivity: handles Share (file or plain text), reads clipData as well as the data address, clearer error toasts, and writes
-  "Opened a file with this app (type: ...)" / "Shared to this app (type: ...)" to the Logs, so we can see what the other app sends.
-- Servers: "Paste config from clipboard" button (copy the config text from a message, tap it).
-Unverified: compile; why "Open with" did not list the app before. If it still does not, the Logs line shows the file type the other app sends.
+Goal: speed that is high right after connect AND stays high. One download used to be limited to ONE resolver (1 tunnel = 1 resolver,
+1 connection = 1 tunnel). New: Resolver relay (UdpRelay.java, Settings switch "Resolver relay", default ON, needs 2+ resolvers in the profile).
+- dnstt-client (stock, unchanged, works with any dnstt server) is started with "-udp 127.0.0.1:41200+i" = a local relay. The relay sends EVERY query
+  to one of the profile's resolvers, picked by weight (answer rate, delay; weight = rate^3 / (1 + delay/1.5 s)), and passes answers back.
+  One DNSTT session therefore uses all resolvers at once. The dnstt server does not care which resolver delivered a query (the client ID is
+  inside the query), so no server change is needed.
+- Health is tracked per resolver (shared by all tunnels): a query with no answer after 4 s counts as lost; SERVFAIL/REFUSED counts as lost;
+  6 lost in a row with 3 s of silence pauses the resolver (10 s, doubling to 120 s); after the pause it gets a small share until it answers,
+  then a real share again. If every resolver is paused, queries keep flowing round-robin. No tunnel restart is needed to drop a bad resolver
+  (it used to take 3 stuck streams within 90 s, then a restart).
+- V2Ray: each tunnel gets its own relay (ports 41200+i) over ALL usable resolvers; a stuck tunnel is restarted on the same relay. Log shows
+  "Resolvers: 8.8.8.8 97%/210ms | ..." about once a minute, and pause / resume events.
+- SSH + SlowDNS: the single tunnel now also uses all resolvers (extra resolvers field is shown for SSH too).
+- "Scan & pick best resolvers" fills up to 8 resolvers when the relay is on (SSH too).
+- Relay OFF (switch) or only 1 resolver: exactly the old behaviour (one resolver per tunnel, stuck tunnels move to another resolver).
+- Tested here: UdpRelay.java compiled and run against fake resolvers (fast, slow, dead, 50% loss, full outage, revival, port reuse): 12/12 checks,
+  3 runs (tools/relay-test). The Kotlin changes are NOT compiled here (no Kotlin/Android SDK).
+Unverified: compile of the Kotlin edits; that stock dnstt-client accepts answers that come from 127.0.0.1 instead of the resolver address
+(it does not check the source address as far as I know, the first CI/phone run must confirm: Logs should show "begin session"); real speed gain;
+whether spreading queries over resolvers with different delay causes reordering that costs speed (turn the switch off to compare);
+the 4 s / 6-in-a-row / 10 s thresholds come from a local simulation, not from a real network. dnstt pollLimit is still stock (16).
+Not copied from anywhere: nothing of another app's binary is used; the relay is written from scratch.
