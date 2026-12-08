@@ -62,6 +62,13 @@ object ResolverScanner {
         emptyList()
     }
 
+    /** [list] plus the phone's own network DNS (operator DNS), as host:53, without duplicates. Call BEFORE the VPN is up. */
+    fun withOperatorDns(ctx: Context, list: List<String>): Pair<List<String>, List<String>> {
+        val have = list.map { norm(it) }.toSet()
+        val added = phoneDns(ctx).filter { it !in have }
+        return Pair(list + added.map { "$it:53" }, added)
+    }
+
     private fun norm(r: String) = r.trim().removeSuffix(":53")
 
     suspend fun scan(ctx: Context, domain: String, mine: List<String>): List<Result> = withContext(Dispatchers.IO) {

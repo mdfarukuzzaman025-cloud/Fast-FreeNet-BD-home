@@ -477,6 +477,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var keep by remember { mutableStateOf(settings.keepAliveSec) }
     var awake by remember { mutableStateOf(settings.keepAwake) }
     var relay by remember { mutableStateOf(settings.resolverRelay) }
+    var opDns by remember { mutableStateOf(settings.useOperatorDns) }
     val ctx = LocalContext.current
     val power = remember { ctx.getSystemService(PowerManager::class.java) }
     var batteryOff by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(ctx.packageName) == true) }
@@ -517,6 +518,15 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                     "SlowDNS sends its DNS queries through a small local relay that shares them over ALL your resolvers " +
                         "(add several in the server editor) and stops using a resolver that slows down or stops answering, " +
                         "so one download can use every resolver at once. Works with any SlowDNS server. Takes effect on the next connect.",
+                    color = Muted, fontSize = 12.sp
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Use my operator's DNS too (Robi / Airtel)", Modifier.weight(1f))
+                    Switch(checked = opDns, onCheckedChange = { opDns = it; settings.useOperatorDns = it })
+                }
+                Text(
+                    "Adds the DNS servers of your mobile network to the resolver list on every connect (the profile is not changed). " +
+                        "They are close and usually rate-limit less than 8.8.8.8. Only works with the resolver relay on.",
                     color = Muted, fontSize = 12.sp
                 )
                 OutlinedButton(

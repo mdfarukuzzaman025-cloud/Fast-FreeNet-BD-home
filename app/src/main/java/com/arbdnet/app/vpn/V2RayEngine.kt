@@ -33,6 +33,8 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         /** SlowDNS tunnel number i listens on 127.0.0.1:(DNSTT_BASE_PORT + i). */
         private const val DNSTT_BASE_PORT = 41100
         const val MAX_TUNNELS = 16
+        /** Most tunnels used when the resolver relay is on. */
+        const val RELAY_MAX_TUNNELS = 6
         // A tunnel is "stuck" when dnstt reports STUCK_HITS failed stream openings within STUCK_WINDOW_MS.
         private const val STUCK_HITS = 3
         private const val STUCK_WINDOW_MS = 90_000L
@@ -57,6 +59,18 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         @Volatile private var tunnelCount = 0
         /** Bumped on every stop so an old watchdog thread notices and ends. */
         @Volatile private var watchGen = 0
+
+        /** Tunnel restarts since the last connect (for the once-a-minute speed line in Logs). */
+        val restarts = java.util.concurrent.atomic.AtomicInteger()
+
+        /** "alive/total" of the DNSTT tunnels, e.g. "5/6"; empty when no tunnels run. */
+        fun tunnelsText(): String {
+            val n = tunnelCount
+            if (n == 0) return ""
+            var a = 0
+            for (i in 0 until n) if (tunnelSlots.get(i)?.isAlive == true) a++
+            return "$a/$n"
+        }
 
         fun isHealthy(): Boolean {
             if (process?.isAlive != true) return false
@@ -133,6 +147,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
 
     override suspend fun start(cfg: TunnelConfig, log: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
         killLeftovers()
+        restarts.set(0)
         DnsttSshEngine.killLeftovers() // free the shared local ports
         val problems = cfg.validate()
         if (problems.isNotEmpty()) { log("ERROR: ${problems.first()}"); return@withContext false }
@@ -230,8 +245,23 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
     private suspend fun startDnsttTunnels(cfg: TunnelConfig, log: (String) -> Unit): List<Int> {
         val key = cfg.dnsPublicKey.filter { !it.isWhitespace() }
         val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
-        val all = cfg.resolverList()
-        val n = cfg.dnsTunnels.coerceIn(1, MAX_TUNNELS)
+        val settings0 = SettingsStore(context)
+        var all = cfg.resolverList()
+        // Operator DNS (Robi / Airtel ...): added to the list for this connection only (the profile is not changed).
+        if (settings0.resolverRelay && settings0.useOperatorDns) {
+            val (merged, added) = ResolverScanner.withOperatorDns(context, all)
+            if (added.isNotEmpty()) {
+                all = merged
+                log("Operator DNS added to the resolver list: ${added.joinToString(", ")}")
+            }
+        }
+        // With the relay every tunnel already uses ALL resolvers, so many tunnels only add radio wake-ups
+        // (battery) and queries per resolver (rate limits). More than RELAY_MAX_TUNNELS does not help.
+        var n = cfg.dnsTunnels.coerceIn(1, MAX_TUNNELS)
+        if (settings0.resolverRelay && all.size >= 2 && n > RELAY_MAX_TUNNELS) {
+            log("Using $RELAY_MAX_TUNNELS tunnels instead of $n: with the resolver relay more tunnels only cost battery.")
+            n = RELAY_MAX_TUNNELS
+        }
         val bin = File(context.applicationInfo.nativeLibraryDir, "libdnstt.so")
         if (!bin.exists()) {
             log("ERROR: DNSTT binary not found at ${bin.path} (CPU not supported by this build?)")
@@ -336,6 +366,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
                     val pr = tunnelSlots.get(i)
                     if (gen == watchGen && (pr == null || !pr.isAlive)) {
                         val r = resolverOf(i)
+                        restarts.incrementAndGet()
                         log("Tunnel #$i is restarting on 127.0.0.1:${DNSTT_BASE_PORT + i} via ${r.removeSuffix(":53")}")
                         launchTunnel(bin, i, n, r, key, domain, limiter, CountDownLatch(1), log)
                     }

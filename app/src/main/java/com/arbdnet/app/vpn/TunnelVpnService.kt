@@ -215,12 +215,32 @@ class TunnelVpnService : VpnService() {
         monitor?.cancel()
         monitor = scope.launch {
             val upSince = SystemClock.elapsedRealtime()
+            // Once a minute: average speed of that minute, so a drop from 4 Mbps to 1 Mbps shows in Logs with its time.
+            var statT = upSince
+            var statRx = TrafficCounter.rx.get()
+            var statTx = TrafficCounter.tx.get()
             while (true) {
                 // V2Ray profiles check less often (battery); SSH profiles keep the original 4 s.
                 delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
                 if (stopping) break
                 TrafficCounter.commit(SettingsStore(applicationContext))
                 ensureWakeLock()
+                val tNow = SystemClock.elapsedRealtime()
+                if (tNow - statT >= 60_000) {
+                    val secs = (tNow - statT) / 1000.0
+                    val rxNow = TrafficCounter.rx.get()
+                    val txNow = TrafficCounter.tx.get()
+                    val down = (rxNow - statRx).coerceAtLeast(0) * 8 / secs / 1_000_000.0 // Mbit/s
+                    val up = (txNow - statTx).coerceAtLeast(0) * 8 / secs / 1_000_000.0
+                    val tun = if (currentKind == ProfileKind.V2RAY) V2RayEngine.tunnelsText() else ""
+                    appendLog(
+                        "Speed last ${secs.toInt()}s: down %.2f Mbps, up %.2f Mbps".format(down, up) +
+                            (if (tun.isNotEmpty()) " | tunnels $tun, restarts ${V2RayEngine.restarts.get()}" else "") +
+                            (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
+                    )
+                    statT = tNow; statRx = rxNow; statTx = txNow
+                }
+
                 if (!engineHealthy()) {
                     handleTunnelLost("Tunnel dropped (SSH or DNSTT ended).")
                     break
@@ -277,8 +297,10 @@ class TunnelVpnService : VpnService() {
                 if (st.size < 4) continue
                 val tx = (st[1] - baseTx).coerceAtLeast(0L)
                 val rx = (st[3] - baseRx).coerceAtLeast(0L)
-                TrafficCounter.tx.set(tx)
-                TrafficCounter.rx.set(rx)
+                // hev counts from the TUN's point of view, so for V2Ray its "tx" is what the apps downloaded.
+                // Your screenshot (28 MB down / 67 MB up during a speed test) showed the two swapped, so they are swapped here.
+                TrafficCounter.tx.set(rx)
+                TrafficCounter.rx.set(tx)
                 val now = SystemClock.elapsedRealtime()
                 if (rx > lastRx) {
                     stallSince = 0L // something came back: alive

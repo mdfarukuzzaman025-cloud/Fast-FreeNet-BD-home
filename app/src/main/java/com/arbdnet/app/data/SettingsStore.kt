@@ -39,7 +39,7 @@ class SettingsStore(context: Context) {
 
     /** Hold a partial wake lock while connected so the speed stays up with the screen off. */
     var keepAwake: Boolean
-        get() = p.getBoolean("keep_awake", true)
+        get() = p.getBoolean("keep_awake", false)
         set(v) { p.edit().putBoolean("keep_awake", v).apply() }
 
     /**
@@ -49,6 +49,15 @@ class SettingsStore(context: Context) {
     var resolverRelay: Boolean
         get() = p.getBoolean("resolver_relay", true)
         set(v) { p.edit().putBoolean("resolver_relay", v).apply() }
+
+    /**
+     * Add the phone's own mobile-network DNS (Robi, Airtel, GP ...) to the resolver list at connect time (default ON).
+     * The operator's DNS is close and not shared with the world, so it is usually faster and rate-limits less than 8.8.8.8.
+     * Only used with the resolver relay. Needs no change in the profile.
+     */
+    var useOperatorDns: Boolean
+        get() = p.getBoolean("use_operator_dns", true)
+        set(v) { p.edit().putBoolean("use_operator_dns", v).apply() }
 
     var connectTimeoutSec: Int
         get() = p.getInt("connect_timeout", 60)

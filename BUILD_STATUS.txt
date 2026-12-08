@@ -231,3 +231,25 @@ Unverified: compile of the Kotlin edits; that stock dnstt-client accepts answers
 whether spreading queries over resolvers with different delay causes reordering that costs speed (turn the switch off to compare);
 the 4 s / 6-in-a-row / 10 s thresholds come from a local simulation, not from a real network. dnstt pollLimit is still stock (16).
 Not copied from anywhere: nothing of another app's binary is used; the relay is written from scratch.
+
+--- v1.7.2 (NOT yet built or tested on a phone) ---
+Goal: more speed on Robi/Airtel and less battery use. Built from a 12-tunnel log: only 3 resolvers (8.8.8.8, 8.8.4.4, 58.145.184.102), the
+third was paused almost all the time, and both Google resolvers were paused together twice in 5 minutes.
+1. Operator DNS: at connect the phone's own mobile-network DNS (ResolverScanner.phoneDns) is added to the resolver list for that connection
+   (profile unchanged). Settings switch "Use my operator's DNS too", default ON, only with the resolver relay. Both engines.
+2. With the relay on, at most 6 tunnels run (RELAY_MAX_TUNNELS) even if the profile says 12: every tunnel already uses all resolvers, so
+   extra tunnels only cost radio wake-ups (battery) and more queries per resolver.
+3. "Keep speed up with screen off" (wake lock) now defaults to OFF (it keeps the CPU awake all the time = battery). Turn it on in Settings if
+   downloads stall with the screen off.
+Unverified: compile (Kotlin not compiled here); whether operator DNS is reachable for the tunnel domain on Robi/Airtel (the connect-time
+check drops it if it does not answer); real speed gain; whether 6 tunnels are slower than 12 for one big download on this link.
+Not changed: the Xray log level was already "warning" and the once-a-minute resolver line is only a log line, so neither is a battery cost.
+
+--- v1.7.3 (NOT yet built or tested on a phone) ---
+Goal: find out WHY speed falls from ~4 Mbps to ~1 Mbps.
+1. Logs: once a minute "Speed last 60s: down X Mbps, up Y Mbps | tunnels alive/total, restarts N" (+ "screen off/app hidden" when the app is not
+   on screen). Together with the existing "Resolvers: ..." line (also once a minute) a drop can be matched to a resolver or a tunnel restart.
+2. Home Download/Upload were swapped for V2Ray (screenshot: 28 MB down / 67 MB up during a download speed test; lifetime 510 MB up). They are
+   swapped back in startStats. Unverified: if it is wrong, the two labels are now the wrong way round again (check with one big download).
+   The 60 s stall detector still uses hev's raw counters and was not changed.
+Unverified: compile.
