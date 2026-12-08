@@ -265,6 +265,36 @@ public final class UdpRelay {
         return n;
     }
 
+    /** Most DNS queries per second all relays together may send (0 = no limit). Set before connecting. */
+    public static volatile int maxQps = 0;
+    /** Queries forwarded to resolvers since the app started (for the queries/s figure in the log). */
+    public static final java.util.concurrent.atomic.AtomicLong QUERIES = new java.util.concurrent.atomic.AtomicLong();
+    private static final Object SLOT = new Object();
+    private static long nextSlot = 0;
+
+    /**
+     * Shared pacing: every query takes the next free time slot (1/maxQps s apart, all relays together). A query that would
+     * have to wait more than 150 ms is dropped (dnstt resends it), so a limit cannot add a long delay.
+     * @return true = send now (after a short sleep if needed), false = drop.
+     */
+    private static boolean pace() {
+        int q = maxQps;
+        if (q <= 0) return true;
+        long gap = 1_000_000_000L / q;
+        long wait;
+        synchronized (SLOT) {
+            long n = System.nanoTime();
+            if (nextSlot < n) nextSlot = n;
+            wait = nextSlot - n;
+            if (wait > 150_000_000L) return false;
+            nextSlot += gap;
+        }
+        if (wait > 1_000_000L) {
+            try { Thread.sleep(wait / 1_000_000L, (int) (wait % 1_000_000L)); } catch (InterruptedException ignored) { }
+        }
+        return true;
+    }
+
     public void close() {
         running = false;
         OPEN.remove(this);
@@ -303,6 +333,7 @@ public final class UdpRelay {
             int len = p.getLength();
             if (len < 12) continue;
             client = p.getSocketAddress();
+            if (!pace()) continue;
             int idx = pick(w);
             Resolver r = resolvers.get(idx);
             int id = ((buf[0] & 0xFF) << 8) | (buf[1] & 0xFF);
@@ -310,6 +341,7 @@ public final class UdpRelay {
                 up[idx].send(new DatagramPacket(buf, len));
                 pending.put((idx << 16) | id, now());
                 r.onSent();
+                QUERIES.incrementAndGet();
             } catch (IOException e) {
                 if (!running) break;
                 noteLost(r, r.onLost(now()));

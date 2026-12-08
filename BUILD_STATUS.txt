@@ -274,3 +274,24 @@ How to read the result: if "Speed last" stays near 3+ Mbps with the regular port
 collapses right after a port change, it is not the source port (then: operator shaping by volume or the server side).
 Tested here: UdpRelay compiles and RebindTest passes (20/20 answers before and after, source ports changed); the existing RelayTest was not re-run.
 Kotlin changes NOT compiled here.
+
+--- v1.7.6 (NOT yet built or tested on a phone) ---
+v1.7.5 logs: after a port change the speed did not come back, and both short sessions were slow from the start; the port-change idea looks unlikely.
+The user also found v1.7.4 faster. So the two UDP port-change switches (every 90 s / when speed collapses) are now OFF by default; the code stays
+(Settings -> switches) in case a test is wanted. Nothing else changed vs 1.7.5.
+New in the logs of that run: "Operator DNS added to the resolver list: 123.200.0.254, 203.76.96.5" (62 ms, faster than 8.8.8.8 / 8.8.4.4).
+Known small bug left: the first "Regular port change" fires about 8 s after connect (lastRegular starts at 0); harmless while the switch is off.
+Unverified: compile; speed with the operator DNS in the relay for more than a few minutes.
+
+--- v1.7.7 (NOT yet built or tested on a phone) ---
+Study of the 1.7.4 logs (all of them, same picture on mobile data and Wi-Fi): speed comes in bursts. A fast spell of 1-2 minutes (3-7 Mbps), often with
+two or three resolvers "not answering" for ~10 s at the end of it, then 3-6 minutes at ~0.01-0.05 Mbps, then fast again. Average of the last log
+(12 minutes): about 1.2 Mbps down. Restarting the DNSTT sessions did not end a collapse; a full disconnect/connect often did. A fast spell of ~2 Mbps or
+more has never been seen to last longer than ~2 minutes. IDEA (not proven): something on the way (resolver, operator or the server) throttles when
+the query rate stays high; a steady lower rate may avoid it.
+- "Stable speed mode" (Settings button, default 250 queries/s, tap cycles 250 / 400 / 150 / off): UdpRelay.pace() spaces the queries of all relays
+  together; a query that would wait more than 150 ms is dropped (dnstt resends). Only with the resolver relay.
+- The per-minute "Speed last" line now also shows queries/s, so queries/s can be compared with Mbps and with the moment of a collapse.
+Tested on a PC: with the cap at 100 the resolver received 107/s while 1500/s were sent (PaceTest); RebindTest still passes.
+Unverified: compile of the Kotlin parts; whether 250 is a good number (the Mbps per query/s is not known yet - the log will show it); whether any cap
+prevents the collapse at all. The 1.7.5 port-change switches stay (default OFF).

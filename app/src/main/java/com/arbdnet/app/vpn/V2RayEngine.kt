@@ -264,6 +264,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val key = cfg.dnsPublicKey.filter { !it.isWhitespace() }
         val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
         val settings0 = SettingsStore(context)
+        UdpRelay.maxQps = if (settings0.resolverRelay) settings0.queryCap else 0
         var all = cfg.resolverList()
         // Operator DNS (Robi / Airtel ...): added to the list for this connection only (the profile is not changed).
         if (settings0.resolverRelay && settings0.useOperatorDns) {

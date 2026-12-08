@@ -479,6 +479,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var relay by remember { mutableStateOf(settings.resolverRelay) }
     var opDns by remember { mutableStateOf(settings.useOperatorDns) }
     var rotC by remember { mutableStateOf(settings.rotateOnCollapse) }
+    var cap by remember { mutableStateOf(settings.queryCap) }
     var rotR by remember { mutableStateOf(settings.rotateRegular) }
     val ctx = LocalContext.current
     val power = remember { ctx.getSystemService(PowerManager::class.java) }
@@ -529,6 +530,16 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 Text(
                     "Adds the DNS servers of your mobile network to the resolver list on every connect (the profile is not changed). " +
                         "They are close and usually rate-limit less than 8.8.8.8. Only works with the resolver relay on.",
+                    color = Muted, fontSize = 12.sp
+                )
+                OutlinedButton(onClick = {
+                    cap = when (cap) { 250 -> 400; 400 -> 150; 150 -> 0; else -> 250 }
+                    settings.queryCap = cap
+                }) { Text(if (cap == 0) "Stable speed mode: OFF (tap to change)" else "Stable speed mode: max $cap queries/s (tap to change)") }
+                Text(
+                    "Limits how many DNS queries per second the resolver relay sends. The speed comes in bursts and then collapses for minutes; " +
+                        "a limit may keep it steadier (lower peak, fewer collapses). Order when tapping: 250, 400, 150, off. The log shows the " +
+                        "queries/s of every minute. Applies from the next connection; with the resolver relay only.",
                     color = Muted, fontSize = 12.sp
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

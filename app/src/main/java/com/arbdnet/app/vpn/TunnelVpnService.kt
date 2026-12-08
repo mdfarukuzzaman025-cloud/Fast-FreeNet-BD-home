@@ -219,6 +219,7 @@ class TunnelVpnService : VpnService() {
             var statT = upSince
             var statRx = TrafficCounter.rx.get()
             var statTx = TrafficCounter.tx.get()
+            var statQ = UdpRelay.QUERIES.get()
             var lowMinutes = 0          // minutes in a row with apps sending but (almost) nothing coming back
             var lastRegular = 0L
             var lastCollapse = 0L
@@ -242,9 +243,12 @@ class TunnelVpnService : VpnService() {
                     val txNow = TrafficCounter.tx.get()
                     val down = (rxNow - statRx).coerceAtLeast(0) * 8 / secs / 1_000_000.0 // Mbit/s
                     val up = (txNow - statTx).coerceAtLeast(0) * 8 / secs / 1_000_000.0
+                    val qNow = UdpRelay.QUERIES.get()
+                    val qps = (qNow - statQ) / secs
+                    statQ = qNow
                     val tun = if (currentKind == ProfileKind.V2RAY) V2RayEngine.tunnelsText() else ""
                     appendLog(
-                        "Speed last ${secs.toInt()}s: down %.2f Mbps, up %.2f Mbps".format(down, up) +
+                        "Speed last ${secs.toInt()}s: down %.2f Mbps, up %.2f Mbps, %d queries/s".format(down, up, qps.toInt()) +
                             (if (tun.isNotEmpty()) " | tunnels $tun, restarts ${V2RayEngine.restarts.get()}" else "") +
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )

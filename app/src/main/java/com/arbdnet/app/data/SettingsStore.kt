@@ -67,15 +67,23 @@ class SettingsStore(context: Context) {
         get() = p.getBoolean("auto_refresh", true)
         set(v) { p.edit().putBoolean("auto_refresh", v).apply() }
 
-    /** Test (v1.7.5): when the speed collapses, give the resolver relay new UDP source ports. Default ON. */
+    /** Test (v1.7.5): when the speed collapses, give the resolver relay new UDP source ports. Default OFF since v1.7.6. */
     var rotateOnCollapse: Boolean
-        get() = p.getBoolean("rotate_on_collapse", true)
+        get() = p.getBoolean("rotate_on_collapse", false)
         set(v) { p.edit().putBoolean("rotate_on_collapse", v).apply() }
 
-    /** Test (v1.7.5): give the relay new UDP source ports every 90 s, even when the speed is fine. Default ON. */
+    /** Test (v1.7.5): give the relay new UDP source ports every 90 s, even when the speed is fine. Default OFF since v1.7.6. */
     var rotateRegular: Boolean
-        get() = p.getBoolean("rotate_regular", true)
+        get() = p.getBoolean("rotate_regular", false)
         set(v) { p.edit().putBoolean("rotate_regular", v).apply() }
+
+    /**
+     * Stable speed mode (v1.7.7): most DNS queries per second the resolver relay sends (0 = off). Idea: the speed comes in bursts
+     * (3-7 Mbps for 1-2 minutes) followed by 3-5 minutes of ~0.03 Mbps; a cap may keep it below whatever throttles. Only with the relay.
+     */
+    var queryCap: Int
+        get() = p.getInt("query_cap", 250)
+        set(v) { p.edit().putInt("query_cap", v).apply() }
 
     var connectTimeoutSec: Int
         get() = p.getInt("connect_timeout", 60)

@@ -77,6 +77,7 @@ class DnsttSshEngine(private val context: Context) : TunnelEngine {
 
         // Resolver relay (see UdpRelay): with 2+ resolvers in the profile, the single SSH tunnel uses all of them.
         var dnsttResolver = resolver
+        UdpRelay.maxQps = if (settings.resolverRelay) settings.queryCap else 0
         var listed = cfg.resolverList()
         if (settings.resolverRelay && settings.useOperatorDns) {
             val (merged, added) = ResolverScanner.withOperatorDns(context, listed)
