@@ -55,7 +55,7 @@ jobs:
           # More DNS queries in flight per tunnel = more downstream speed (the server can only answer queries),
           # but a resolver may rate-limit you when it gets too many, and speed then drops after a while.
           # 16 = stock dnstt (no change). Raise to 24 or 32 only once the connection is steady.
-          DNSTT_POLL_LIMIT: "80"
+          DNSTT_POLL_LIMIT: "16"
         run: |
           for i in 1 2 3; do
             git clone https://www.bamsoftware.com/git/dnstt.git /tmp/dnstt && break
