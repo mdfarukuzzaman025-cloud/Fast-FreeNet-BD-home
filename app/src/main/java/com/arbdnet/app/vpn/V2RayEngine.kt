@@ -72,6 +72,24 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
             return "$a/$n"
         }
 
+        /**
+         * Restarts the DNSTT sessions one by one (2.5 s apart) so the others keep carrying traffic. The watchdog starts each
+         * one again within seconds, on the same port and relay, so Xray and the VPN stay up. Only for SlowDNS + V2Ray.
+         */
+        fun refreshTunnels(log: (String) -> Unit) {
+            val n = tunnelCount
+            if (n == 0) return
+            val gen = watchGen
+            thread(isDaemon = true, name = "dnstt-refresh") {
+                log("Refreshing $n DNSTT sessions one by one (VPN stays connected).")
+                for (i in 0 until n) {
+                    if (gen != watchGen) return@thread
+                    try { tunnelSlots.get(i)?.destroyForcibly() } catch (_: Throwable) { }
+                    try { Thread.sleep(2500) } catch (_: InterruptedException) { return@thread }
+                }
+            }
+        }
+
         fun isHealthy(): Boolean {
             if (process?.isAlive != true) return false
             val n = tunnelCount

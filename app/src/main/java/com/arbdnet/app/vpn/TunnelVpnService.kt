@@ -219,6 +219,8 @@ class TunnelVpnService : VpnService() {
             var statT = upSince
             var statRx = TrafficCounter.rx.get()
             var statTx = TrafficCounter.tx.get()
+            var lowMinutes = 0          // minutes in a row with apps sending but (almost) nothing coming back
+            var lastRefresh = 0L
             while (true) {
                 // V2Ray profiles check less often (battery); SSH profiles keep the original 4 s.
                 delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
@@ -239,6 +241,15 @@ class TunnelVpnService : VpnService() {
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )
                     statT = tNow; statRx = rxNow; statTx = txNow
+                    // Auto-refresh: sending (up >= 0.15 Mbps) but almost no answer (down < 0.15 Mbps) = stuck session, not idle.
+                    if (down < 0.15 && up >= 0.15) lowMinutes++ else lowMinutes = 0
+                    if (lowMinutes >= 2 && currentKind == ProfileKind.V2RAY && V2RayEngine.tunnelsText().isNotEmpty() &&
+                        SettingsStore(applicationContext).autoRefresh && tNow - lastRefresh >= 5 * 60_000
+                    ) {
+                        lastRefresh = tNow
+                        lowMinutes = 0
+                        V2RayEngine.refreshTunnels { appendLog(it) }
+                    }
                 }
 
                 if (!engineHealthy()) {

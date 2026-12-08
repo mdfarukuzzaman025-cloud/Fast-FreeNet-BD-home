@@ -1,4 +1,4 @@
-# ARBDNEt VPN v1.7.3 - Android Studio project
+# ARBDNEt VPN v1.7.4 - Android Studio project
 
 Android VPN client with two engines, chosen by the selected server's type:
 

@@ -59,6 +59,14 @@ class SettingsStore(context: Context) {
         get() = p.getBoolean("use_operator_dns", true)
         set(v) { p.edit().putBoolean("use_operator_dns", v).apply() }
 
+    /**
+     * Auto-refresh (default ON): when apps keep sending but almost nothing comes back for 2 minutes in a row, the DNSTT
+     * sessions are restarted one by one (VPN stays connected). A fresh session is usually fast again.
+     */
+    var autoRefresh: Boolean
+        get() = p.getBoolean("auto_refresh", true)
+        set(v) { p.edit().putBoolean("auto_refresh", v).apply() }
+
     var connectTimeoutSec: Int
         get() = p.getInt("connect_timeout", 60)
         set(v) { p.edit().putInt("connect_timeout", v).apply() }

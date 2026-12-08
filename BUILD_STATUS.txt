@@ -253,3 +253,11 @@ Goal: find out WHY speed falls from ~4 Mbps to ~1 Mbps.
    swapped back in startStats. Unverified: if it is wrong, the two labels are now the wrong way round again (check with one big download).
    The 60 s stall detector still uses hev's raw counters and was not changed.
 Unverified: compile.
+
+--- v1.7.4 (NOT yet built or tested on a phone) ---
+From the 1.7.3 logs: speed repeats "fast (3-7 Mbps) for 1-2 min, then ~0.01-0.2 Mbps for 5-10 min, then fast again", with 6/6 tunnels, 0 restarts and
+100% resolver answers all the time. Cause NOT known (stuck DNSTT session vs operator shaping). Test of the first idea:
+- Auto-refresh (Settings switch, default ON): if the minute's down < 0.15 Mbps while up >= 0.15 Mbps for 2 minutes in a row (apps sending, nothing back),
+  the DNSTT sessions are restarted one by one, 2.5 s apart, at most once per 5 minutes; Xray and the VPN stay up. SlowDNS + V2Ray only.
+  Logs: "Refreshing N DNSTT sessions one by one". If speed is back within a minute after it, the session was the problem; if not, it is the network.
+Unverified: compile; that the idle/stuck test (up >= 0.15) is the right trigger; real effect on speed.

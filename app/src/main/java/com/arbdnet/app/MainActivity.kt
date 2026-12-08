@@ -478,6 +478,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var awake by remember { mutableStateOf(settings.keepAwake) }
     var relay by remember { mutableStateOf(settings.resolverRelay) }
     var opDns by remember { mutableStateOf(settings.useOperatorDns) }
+    var refresh by remember { mutableStateOf(settings.autoRefresh) }
     val ctx = LocalContext.current
     val power = remember { ctx.getSystemService(PowerManager::class.java) }
     var batteryOff by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(ctx.packageName) == true) }
@@ -527,6 +528,15 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 Text(
                     "Adds the DNS servers of your mobile network to the resolver list on every connect (the profile is not changed). " +
                         "They are close and usually rate-limit less than 8.8.8.8. Only works with the resolver relay on.",
+                    color = Muted, fontSize = 12.sp
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-refresh when speed collapses", Modifier.weight(1f))
+                    Switch(checked = refresh, onCheckedChange = { refresh = it; settings.autoRefresh = it })
+                }
+                Text(
+                    "If apps keep sending but almost nothing comes back for 2 minutes, the SlowDNS sessions are restarted one by one " +
+                        "(the VPN stays connected, at most once every 5 minutes). Applies to SlowDNS + V2Ray.",
                     color = Muted, fontSize = 12.sp
                 )
                 OutlinedButton(
