@@ -478,7 +478,8 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var awake by remember { mutableStateOf(settings.keepAwake) }
     var relay by remember { mutableStateOf(settings.resolverRelay) }
     var opDns by remember { mutableStateOf(settings.useOperatorDns) }
-    var refresh by remember { mutableStateOf(settings.autoRefresh) }
+    var rotC by remember { mutableStateOf(settings.rotateOnCollapse) }
+    var rotR by remember { mutableStateOf(settings.rotateRegular) }
     val ctx = LocalContext.current
     val power = remember { ctx.getSystemService(PowerManager::class.java) }
     var batteryOff by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(ctx.packageName) == true) }
@@ -531,12 +532,16 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                     color = Muted, fontSize = 12.sp
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto-refresh when speed collapses", Modifier.weight(1f))
-                    Switch(checked = refresh, onCheckedChange = { refresh = it; settings.autoRefresh = it })
+                    Text("New UDP ports every 90 s (test)", Modifier.weight(1f))
+                    Switch(checked = rotR, onCheckedChange = { rotR = it; settings.rotateRegular = it })
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("New UDP ports when speed collapses (test)", Modifier.weight(1f))
+                    Switch(checked = rotC, onCheckedChange = { rotC = it; settings.rotateOnCollapse = it })
                 }
                 Text(
-                    "If apps keep sending but almost nothing comes back for 2 minutes, the SlowDNS sessions are restarted one by one " +
-                        "(the VPN stays connected, at most once every 5 minutes). Applies to SlowDNS + V2Ray.",
+                    "Test for a mobile operator that slows one UDP flow down after a minute or two: the resolver relay then uses " +
+                        "new local UDP ports (a new flow). The VPN stays connected. SlowDNS + V2Ray with the resolver relay only.",
                     color = Muted, fontSize = 12.sp
                 )
                 OutlinedButton(

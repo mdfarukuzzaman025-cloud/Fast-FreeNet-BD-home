@@ -261,3 +261,16 @@ From the 1.7.3 logs: speed repeats "fast (3-7 Mbps) for 1-2 min, then ~0.01-0.2 
   the DNSTT sessions are restarted one by one, 2.5 s apart, at most once per 5 minutes; Xray and the VPN stay up. SlowDNS + V2Ray only.
   Logs: "Refreshing N DNSTT sessions one by one". If speed is back within a minute after it, the session was the problem; if not, it is the network.
 Unverified: compile; that the idle/stuck test (up >= 0.15) is the right trigger; real effect on speed.
+
+--- v1.7.5 (NOT yet built or tested on a phone) ---
+v1.7.4 auto-refresh (restarting the DNSTT sessions) did NOT bring the speed back (3 refreshes in the log: 0.02-0.04 Mbps for the next 2 minutes),
+but a full disconnect + connect did (3.24 Mbps at once). A reconnect also gives the relay NEW local UDP source ports. Idea to test: the
+operator slows one UDP flow (same source port) down after 1-2 minutes. NOT proven; 09:53 and 10:01 recovered without a reconnect.
+- UdpRelay.rebind()/rotateAll(): new upstream UDP sockets (new source ports) towards every resolver, old ones closed, no tunnel restart.
+- Two Settings switches, both default ON for the test: "New UDP ports every 90 s" and "New UDP ports when speed collapses" (a minute with up >= 0.15
+  and down < 0.15 Mbps, at most every 2 minutes). Logs: "Regular port change ..." / "Speed collapsed: relay moved to new UDP ports ...".
+- The v1.7.4 DNSTT-session refresh trigger is removed (refreshTunnels() is still in V2RayEngine but not called); its Settings switch is gone.
+How to read the result: if "Speed last" stays near 3+ Mbps with the regular port change on, the throttling-per-port idea is right. If it still
+collapses right after a port change, it is not the source port (then: operator shaping by volume or the server side).
+Tested here: UdpRelay compiles and RebindTest passes (20/20 answers before and after, source ports changed); the existing RelayTest was not re-run.
+Kotlin changes NOT compiled here.

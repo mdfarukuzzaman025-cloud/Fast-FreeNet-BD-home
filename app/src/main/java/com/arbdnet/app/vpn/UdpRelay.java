@@ -190,7 +190,7 @@ public final class UdpRelay {
     private volatile boolean running = false;
     private volatile SocketAddress client;
     private DatagramSocket listen;
-    private DatagramSocket[] up;
+    private volatile DatagramSocket[] up;
 
     public UdpRelay(int listenPort, List<Resolver> resolvers, Sink log) {
         this.listenPort = listenPort;
@@ -230,6 +230,39 @@ public final class UdpRelay {
             daemon("relay-up-" + listenPort + "-" + i, () -> upstreamLoop(idx));
         }
         daemon("relay-sweep-" + listenPort, this::sweepLoop);
+    }
+
+    /**
+     * Opens NEW upstream sockets (new local UDP source ports) towards every resolver and closes the old ones.
+     * Test for an operator that slows down one UDP flow (same source port) after a while: a new port is a new flow.
+     * Queries in flight on the old sockets are dropped (dnstt resends them); they are not counted against the resolvers.
+     */
+    public void rebind() {
+        if (!running) return;
+        DatagramSocket[] old = up;
+        DatagramSocket[] nu = new DatagramSocket[old.length];
+        try {
+            for (int i = 0; i < nu.length; i++) {
+                DatagramSocket s = new DatagramSocket();
+                nu[i] = s;
+                s.connect(resolvers.get(i).addr);
+                try { s.setReceiveBufferSize(512 * 1024); } catch (Exception ignored) { }
+                s.setSoTimeout(1000);
+            }
+        } catch (IOException e) {
+            for (DatagramSocket s : nu) if (s != null) s.close();
+            return; // keep the old sockets
+        }
+        pending.clear();
+        up = nu;
+        for (DatagramSocket s : old) if (s != null) s.close();
+    }
+
+    /** Rebinds every open relay. @return how many relays were rebound. */
+    public static int rotateAll() {
+        int n = 0;
+        for (UdpRelay r : new ArrayList<>(OPEN)) { r.rebind(); n++; }
+        return n;
     }
 
     public void close() {
@@ -298,9 +331,9 @@ public final class UdpRelay {
     private void upstreamLoop(int idx) {
         byte[] buf = new byte[4096];
         DatagramPacket p = new DatagramPacket(buf, buf.length);
-        DatagramSocket s = up[idx];
         Resolver r = resolvers.get(idx);
         while (running) {
+            DatagramSocket s = up[idx]; // read again every round: rebind() swaps the sockets
             try {
                 p.setLength(buf.length);
                 s.receive(p);

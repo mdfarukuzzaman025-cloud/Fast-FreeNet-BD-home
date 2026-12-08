@@ -220,7 +220,8 @@ class TunnelVpnService : VpnService() {
             var statRx = TrafficCounter.rx.get()
             var statTx = TrafficCounter.tx.get()
             var lowMinutes = 0          // minutes in a row with apps sending but (almost) nothing coming back
-            var lastRefresh = 0L
+            var lastRegular = 0L
+            var lastCollapse = 0L
             while (true) {
                 // V2Ray profiles check less often (battery); SSH profiles keep the original 4 s.
                 delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
@@ -228,6 +229,13 @@ class TunnelVpnService : VpnService() {
                 TrafficCounter.commit(SettingsStore(applicationContext))
                 ensureWakeLock()
                 val tNow = SystemClock.elapsedRealtime()
+                // Regular port change every 90 s (test of the per-port throttling idea).
+                if (currentKind == ProfileKind.V2RAY && tNow - lastRegular >= 90_000 &&
+                    SettingsStore(applicationContext).rotateRegular
+                ) {
+                    lastRegular = tNow
+                    appendLog("Regular port change: relay moved to new UDP ports (${UdpRelay.rotateAll()} relays).")
+                }
                 if (tNow - statT >= 60_000) {
                     val secs = (tNow - statT) / 1000.0
                     val rxNow = TrafficCounter.rx.get()
@@ -241,14 +249,14 @@ class TunnelVpnService : VpnService() {
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )
                     statT = tNow; statRx = rxNow; statTx = txNow
-                    // Auto-refresh: sending (up >= 0.15 Mbps) but almost no answer (down < 0.15 Mbps) = stuck session, not idle.
+                    // Speed collapsed (sending, almost nothing back): new UDP source ports for the relay.
                     if (down < 0.15 && up >= 0.15) lowMinutes++ else lowMinutes = 0
-                    if (lowMinutes >= 2 && currentKind == ProfileKind.V2RAY && V2RayEngine.tunnelsText().isNotEmpty() &&
-                        SettingsStore(applicationContext).autoRefresh && tNow - lastRefresh >= 5 * 60_000
+                    if (lowMinutes >= 1 && currentKind == ProfileKind.V2RAY &&
+                        SettingsStore(applicationContext).rotateOnCollapse && tNow - lastCollapse >= 2 * 60_000
                     ) {
-                        lastRefresh = tNow
+                        lastCollapse = tNow
                         lowMinutes = 0
-                        V2RayEngine.refreshTunnels { appendLog(it) }
+                        appendLog("Speed collapsed: relay moved to new UDP ports (${UdpRelay.rotateAll()} relays). Watch the next Speed line.")
                     }
                 }
 
