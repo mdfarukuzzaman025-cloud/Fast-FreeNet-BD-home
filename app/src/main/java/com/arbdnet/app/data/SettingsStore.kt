@@ -60,12 +60,18 @@ class SettingsStore(context: Context) {
         set(v) { p.edit().putBoolean("use_operator_dns", v).apply() }
 
     /**
-     * Auto-refresh (default ON): when download speed stays below 1 Mbps for two consecutive one-minute
-     * samples, DNSTT sessions are restarted one at a time (VPN stays connected).
+     * Auto Server Boost (default ON): use the adaptive resolver relay and monitor active traffic.
+     * If download remains below 1 Mbps for four 30-second windows, refresh DNSTT sessions one at a
+     * time. This improves path selection/recovery; it cannot increase the remote server's capacity.
      */
-    var autoRefresh: Boolean
+    var autoServerBoost: Boolean
         get() = p.getBoolean("auto_refresh", true)
         set(v) { p.edit().putBoolean("auto_refresh", v).apply() }
+
+    /** Backward-compatible alias for older service/settings code. */
+    var autoRefresh: Boolean
+        get() = autoServerBoost
+        set(v) { autoServerBoost = v }
 
     /** Test (v1.7.5): when the speed collapses, give the resolver relay new UDP source ports. Default OFF since v1.7.6. */
     var rotateOnCollapse: Boolean

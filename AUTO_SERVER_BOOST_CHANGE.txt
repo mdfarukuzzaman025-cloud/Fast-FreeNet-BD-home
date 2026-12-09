@@ -1,0 +1,9 @@
+AUTO SERVER BOOST update
+- Settings switch remains AUTO SERVER BOOST ON/OFF.
+- When enabled on a connected V2Ray/SlowDNS tunnel, the service runs a 256 KiB HTTPS download probe every 3 minutes.
+- The probe is issued without VpnService.protect(), so Android routes it through the active VPN interface.
+- Two consecutive successful tests below 1.00 Mbps trigger a sequential DNSTT tunnel refresh.
+- A failed/timed-out test does not trigger a refresh.
+- Maximum intended payload: 256 KiB per test (about 5 MiB/hour at 3-minute intervals).
+- This measures the route; it cannot create bandwidth or exceed server/mobile-network capacity.
+Build note: Gradle is not installed in this environment, so Android compilation/APK generation was not verified here.

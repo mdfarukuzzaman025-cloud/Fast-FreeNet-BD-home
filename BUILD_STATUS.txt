@@ -295,3 +295,10 @@ the query rate stays high; a steady lower rate may avoid it.
 Tested on a PC: with the cap at 100 the resolver received 107/s while 1500/s were sent (PaceTest); RebindTest still passes.
 Unverified: compile of the Kotlin parts; whether 250 is a good number (the Mbps per query/s is not known yet - the log will show it); whether any cap
 prevents the collapse at all. The 1.7.5 port-change switches stay (default OFF).
+
+## v1.7.8 - Auto Server Boost (source update)
+- Added an AUTO SERVER BOOST switch (default ON) in Settings, reusing the existing persisted `auto_refresh` preference for backward compatibility.
+- For SlowDNS + V2Ray sessions, samples active traffic in approximately 30-second windows. Four consecutive active windows below 1 Mbps trigger the existing sequential DNSTT refresh flow.
+- Idle periods do not trigger refresh; refreshes have a 3-minute cooldown and stop if a tunnel does not recover.
+- Existing resolver relay continues adaptive query distribution based on resolver answer rate and latency. This is recovery/path selection, not a way to exceed remote server or carrier capacity.
+- Android APK build/device validation has not yet been performed for this source update.

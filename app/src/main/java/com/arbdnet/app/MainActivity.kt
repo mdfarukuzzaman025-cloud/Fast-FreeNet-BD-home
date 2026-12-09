@@ -472,6 +472,7 @@ private fun ARBDNetApp(activity: MainActivity) {
 @Composable
 private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var auto by remember { mutableStateOf(settings.autoReconnect) }
+    var boost by remember { mutableStateOf(settings.autoServerBoost) }
     var notif by remember { mutableStateOf(settings.notifications) }
     var timeout by remember { mutableStateOf(settings.connectTimeoutSec) }
     var keep by remember { mutableStateOf(settings.keepAliveSec) }
@@ -504,6 +505,17 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                     Text("Notifications")
                     Switch(checked = notif, onCheckedChange = { notif = it; settings.notifications = it })
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("AUTO SERVER BOOST", Modifier.weight(1f))
+                    Switch(checked = boost, onCheckedChange = { boost = it; settings.autoServerBoost = it })
+                }
+                Text(
+                    "When enabled and the VPN is connected, runs a small 256 KB data speed test every 3 minutes. " +
+                        "After two consecutive results below 1 Mbps, it refreshes DNSTT tunnels one at a time. " +
+                        "The test uses mobile data and may consume up to about 5 MB per hour. It can help recover a better path, " +
+                        "but cannot exceed the remote server or mobile-network capacity.",
+                    color = Muted, fontSize = 12.sp
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Keep speed up with screen off", Modifier.weight(1f))
                     Switch(checked = awake, onCheckedChange = { awake = it; settings.keepAwake = it })

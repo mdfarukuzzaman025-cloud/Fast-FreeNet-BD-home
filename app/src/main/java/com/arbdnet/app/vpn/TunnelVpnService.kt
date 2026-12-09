@@ -34,6 +34,8 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.net.HttpURLConnection
+import java.net.URL
 
 class TunnelVpnService : VpnService() {
 
@@ -211,16 +213,46 @@ class TunnelVpnService : VpnService() {
      * Watches the tunnel. If DNSTT or SSH dies the TUN would silently blackhole all traffic,
      * so we tear everything down and (if enabled) reconnect automatically.
      */
+    /** Downloads at most 256 KiB through the active VPN route and returns measured Mbps. */
+    private suspend fun runSpeedProbe256k(): Double = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val conn = (URL("https://speed.cloudflare.com/__down?bytes=262144&cachebust=${System.currentTimeMillis()}").openConnection() as HttpURLConnection)
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 20_000
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store")
+            conn.setRequestProperty("Accept-Encoding", "identity")
+            val started = SystemClock.elapsedRealtimeNanos()
+            val code = conn.responseCode
+            if (code !in 200..299) throw java.io.IOException("HTTP $code")
+            var total = 0L
+            val buffer = ByteArray(8192)
+            conn.inputStream.use { input ->
+                while (total < 256L * 1024L) {
+                    val n = input.read(buffer, 0, minOf(buffer.size.toLong(), 256L * 1024L - total).toInt())
+                    if (n < 0) break
+                    total += n
+                }
+            }
+            val elapsed = (SystemClock.elapsedRealtimeNanos() - started).coerceAtLeast(1L) / 1_000_000_000.0
+            if (total < 32 * 1024L) throw java.io.IOException("Only $total bytes received")
+            total * 8.0 / elapsed / 1_000_000.0
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun startMonitor() {
         monitor?.cancel()
         monitor = scope.launch {
             val upSince = SystemClock.elapsedRealtime()
-            // Once a minute: average speed of that minute, so a drop from 4 Mbps to 1 Mbps shows in Logs with its time.
+            // 30-second windows let Auto Server Boost react sooner without constantly probing the network.
             var statT = upSince
             var statRx = TrafficCounter.rx.get()
             var statTx = TrafficCounter.tx.get()
             var statQ = UdpRelay.QUERIES.get()
-            var lowMinutes = 0          // consecutive 60-second windows below the Auto Refresh threshold
+            var lowSpeedTests = 0       // consecutive 256 KB tests below the boost threshold
+            var lastBoostTest = upSince
             var collapsedMinutes = 0    // consecutive windows with upload active but almost no download
             var lastAutoRefresh = 0L
             var lastRegular = 0L
@@ -239,12 +271,14 @@ class TunnelVpnService : VpnService() {
                     lastRegular = tNow
                     appendLog("Regular port change: relay moved to new UDP ports (${UdpRelay.rotateAll()} relays).")
                 }
-                if (tNow - statT >= 60_000) {
+                if (tNow - statT >= 30_000) {
                     val secs = (tNow - statT) / 1000.0
                     val rxNow = TrafficCounter.rx.get()
                     val txNow = TrafficCounter.tx.get()
-                    val down = (rxNow - statRx).coerceAtLeast(0) * 8 / secs / 1_000_000.0 // Mbit/s
-                    val up = (txNow - statTx).coerceAtLeast(0) * 8 / secs / 1_000_000.0
+                    val rxDelta = (rxNow - statRx).coerceAtLeast(0)
+                    val txDelta = (txNow - statTx).coerceAtLeast(0)
+                    val down = rxDelta * 8 / secs / 1_000_000.0 // Mbit/s
+                    val up = txDelta * 8 / secs / 1_000_000.0
                     val qNow = UdpRelay.QUERIES.get()
                     val qps = (qNow - statQ) / secs
                     statQ = qNow
@@ -255,17 +289,26 @@ class TunnelVpnService : VpnService() {
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )
                     statT = tNow; statRx = rxNow; statTx = txNow
-                    // Auto Refresh: require two consecutive one-minute download samples below 1 Mbps.
-                    // It is limited to SlowDNS + V2Ray (identified by active DNSTT tunnel slots).
-                    if (down < 1.0) lowMinutes++ else lowMinutes = 0
-                    if (lowMinutes >= 2 && currentKind == ProfileKind.V2RAY &&
-                        SettingsStore(applicationContext).autoRefresh && V2RayEngine.tunnelsText().isNotEmpty() &&
-                        (lastAutoRefresh == 0L || tNow - lastAutoRefresh >= 3 * 60_000L)
+                    // Auto Server Boost now uses a real, capped 256 KB HTTPS download probe every 3 minutes.
+                    // The probe runs from the VPN app process without protect(), so it follows the VPN route.
+                    if (currentKind == ProfileKind.V2RAY && SettingsStore(applicationContext).autoServerBoost &&
+                        tNow - lastBoostTest >= 3 * 60_000L && V2RayEngine.tunnelsText().isNotEmpty()
                     ) {
-                        lastAutoRefresh = tNow
-                        lowMinutes = 0
-                        appendLog("Auto Refresh: download stayed below 1.00 Mbps for 2 minutes; restarting DNSTT tunnels one at a time.")
-                        V2RayEngine.refreshTunnels { appendLog(it) }
+                        lastBoostTest = tNow
+                        val testedMbps = runCatching { runSpeedProbe256k() }.getOrNull()
+                        if (testedMbps == null) {
+                            lowSpeedTests = 0
+                            appendLog("AUTO SERVER BOOST: 256 KB data test failed or timed out; no tunnel change made.")
+                        } else {
+                            appendLog("AUTO SERVER BOOST: 256 KB VPN data test = %.2f Mbps.".format(testedMbps))
+                            if (testedMbps < 1.0) lowSpeedTests++ else lowSpeedTests = 0
+                            if (lowSpeedTests >= 2 && (lastAutoRefresh == 0L || tNow - lastAutoRefresh >= 3 * 60_000L)) {
+                                lastAutoRefresh = tNow
+                                lowSpeedTests = 0
+                                appendLog("AUTO SERVER BOOST: two consecutive tests below 1.00 Mbps; refreshing DNSTT tunnels one at a time.")
+                                V2RayEngine.refreshTunnels { appendLog(it) }
+                            }
+                        }
                     }
                     // Speed collapsed (sending, almost nothing back): new UDP source ports for the relay.
                     if (down < 0.15 && up >= 0.15) collapsedMinutes++ else collapsedMinutes = 0
