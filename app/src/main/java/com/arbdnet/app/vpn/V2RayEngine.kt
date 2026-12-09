@@ -16,6 +16,7 @@ import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReferenceArray
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -48,6 +49,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         private val stuckCount = HashMap<String, Int>()
         private var poolResolvers: List<String> = emptyList()
         private val lastRestart = LongArray(MAX_TUNNELS)
+        private val refreshRunning = AtomicBoolean(false)
 
         /** True while the tunnels talk to local UDP relays (spreading queries over all resolvers) instead of one resolver each. */
         @Volatile private var relayMode = false
@@ -73,19 +75,44 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         }
 
         /**
-         * Restarts the DNSTT sessions one by one (2.5 s apart) so the others keep carrying traffic. The watchdog starts each
-         * one again within seconds, on the same port and relay, so Xray and the VPN stay up. Only for SlowDNS + V2Ray.
+         * Refreshes DNSTT sessions strictly one at a time. Wait for the watchdog to replace each
+         * process before touching the next one, so the remaining tunnels can keep carrying traffic.
          */
         fun refreshTunnels(log: (String) -> Unit) {
             val n = tunnelCount
-            if (n == 0) return
+            if (n == 0 || !refreshRunning.compareAndSet(false, true)) return
             val gen = watchGen
             thread(isDaemon = true, name = "dnstt-refresh") {
-                log("Refreshing $n DNSTT sessions one by one (VPN stays connected).")
-                for (i in 0 until n) {
-                    if (gen != watchGen) return@thread
-                    try { tunnelSlots.get(i)?.destroyForcibly() } catch (_: Throwable) { }
-                    try { Thread.sleep(2500) } catch (_: InterruptedException) { return@thread }
+                try {
+                    log("Auto Refresh: refreshing $n DNSTT tunnels one at a time; VPN remains connected.")
+                    for (i in 0 until n) {
+                        if (gen != watchGen) return@thread
+                        val old = tunnelSlots.get(i)
+                        if (old == null || !old.isAlive) continue
+                        try { old.destroyForcibly() } catch (_: Throwable) { }
+                        try { old.waitFor(2, TimeUnit.SECONDS) } catch (_: Throwable) { }
+                        // Watchdog checks every 3 seconds. Do not restart another tunnel until this
+                        // slot has a different, live process, or stop the refresh if recovery fails.
+                        val deadline = SystemClock.elapsedRealtime() + 15_000L
+                        var recovered = false
+                        while (gen == watchGen && SystemClock.elapsedRealtime() < deadline) {
+                            val current = tunnelSlots.get(i)
+                            if (current != null && current !== old && current.isAlive) {
+                                recovered = true
+                                break
+                            }
+                            try { Thread.sleep(300) } catch (_: InterruptedException) { return@thread }
+                        }
+                        if (gen != watchGen) return@thread
+                        if (!recovered) {
+                            log("Auto Refresh stopped: tunnel #$i did not recover; other tunnels were left untouched.")
+                            return@thread
+                        }
+                        log("Auto Refresh: tunnel #$i recovered; continuing with the next tunnel.")
+                    }
+                    log("Auto Refresh completed. All refreshed tunnels were recovered.")
+                } finally {
+                    refreshRunning.set(false)
                 }
             }
         }

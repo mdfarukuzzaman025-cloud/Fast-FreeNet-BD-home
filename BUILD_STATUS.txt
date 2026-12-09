@@ -295,12 +295,3 @@ the query rate stays high; a steady lower rate may avoid it.
 Tested on a PC: with the cap at 100 the resolver received 107/s while 1500/s were sent (PaceTest); RebindTest still passes.
 Unverified: compile of the Kotlin parts; whether 250 is a good number (the Mbps per query/s is not known yet - the log will show it); whether any cap
 prevents the collapse at all. The 1.7.5 port-change switches stay (default OFF).
-
-
-## Auto Refresh wiring update (2026-12-09)
-- Connected the existing SettingsStore.autoRefresh switch to the V2Ray monitor.
-- Trigger: two consecutive one-minute windows with upload >= 0.15 Mbps and download < 0.15 Mbps.
-- Action: refresh DNSTT tunnels sequentially; Xray/TUN remain running and the existing watchdog relaunches tunnel processes.
-- Cooldown: 5 minutes between automatic refresh cycles.
-- This is a heuristic recovery feature, not a speed guarantee. It cannot fix server-side congestion, Airtel network limits, or a server that has stopped responding.
-- APK build and real-device/Airtel testing have not yet been performed for this update.

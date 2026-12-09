@@ -60,8 +60,8 @@ class SettingsStore(context: Context) {
         set(v) { p.edit().putBoolean("use_operator_dns", v).apply() }
 
     /**
-     * Auto-refresh (default ON): when apps keep sending but almost nothing comes back for 2 minutes in a row, the DNSTT
-     * sessions are restarted one by one (VPN stays connected). A fresh session is usually fast again.
+     * Auto-refresh (default ON): when download speed stays below 1 Mbps for two consecutive one-minute
+     * samples, DNSTT sessions are restarted one at a time (VPN stays connected).
      */
     var autoRefresh: Boolean
         get() = p.getBoolean("auto_refresh", true)

@@ -16,7 +16,6 @@ Both feed `hev-socks5-tunnel` through `127.0.0.1:41080`, which reads the Android
 - Logs with copy/clear, crash diagnostics
 - Settings: auto reconnect, timeout, keep alive, notifications, resolver relay
 - Resolver relay (default ON): stock dnstt talks to a local UDP relay that spreads its queries over all resolvers (SSH and V2Ray), see `UdpRelay.java`
-- SlowDNS + V2Ray Auto Refresh: when upload remains active but download stays below 0.15 Mbps for two consecutive one-minute windows, DNSTT sessions are refreshed one by one; a five-minute cooldown prevents repeated refreshes. The VPN/Xray process stays running.
   Test of the relay logic without a phone: `tools/relay-test/README.txt`
 
 ## Build
