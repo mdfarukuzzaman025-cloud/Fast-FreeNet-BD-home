@@ -1,0 +1,18 @@
+PC test results
+===============
+Command:
+  javac -d /tmp/relay-out app/src/main/java/com/arbdnet/app/vpn/UdpRelay.java tools/relay-test/com/arbdnet/app/vpn/RelayLogicTest.java
+  java -cp /tmp/relay-out com.arbdnet.app.vpn.RelayLogicTest
+
+Result:
+  PASS lower-latency resolver receives a higher selection weight
+  PASS repeated unanswered queries pause the resolver
+  PASS a valid answer marks the paused resolver as recovered
+  PASS recovered resolver is no longer paused
+  PASS recovered resolver regains a usable traffic share
+  5/5 checks passed
+
+Scope:
+  These are deterministic PC unit tests for resolver selection and recovery logic.
+  They do not test the Android APK, Airtel's live network, or the third-party server.
+  A successful PC test does not guarantee higher download speed.

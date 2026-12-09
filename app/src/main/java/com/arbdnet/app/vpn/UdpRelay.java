@@ -41,7 +41,7 @@ public final class UdpRelay {
     static volatile int DOWN_AFTER = 6;           // this many lost in a row ...
     static volatile long DOWN_SILENCE_MS = 3000;  // ... and nothing answered for this long = resolver is paused
     static volatile long BACKOFF_MIN_MS = 10_000; // paused for 10 s first, doubling up to the maximum
-    static volatile long BACKOFF_MAX_MS = 120_000;
+    static volatile long BACKOFF_MAX_MS = 30_000; // recover from transient resolver outages within 30 s
 
     private static long now() { return System.nanoTime() / 1_000_000L; }
 
@@ -109,7 +109,11 @@ public final class UdpRelay {
         synchronized double weight(long t) {
             if (down && t < downUntil) return 0.0;
             double ok = Math.max(okRate, 0.02);
-            double w = ok * ok * ok / (1.0 + rttMs / 1500.0);
+            // Give latency a meaningful influence: the previous 1500 ms scale made
+            // 20 ms and 120 ms resolvers almost equally likely (only ~6% apart).
+            // A 250 ms scale favors responsive resolvers while retaining answer-rate
+            // weighting and allowing higher-latency resolvers to keep a share.
+            double w = ok * ok * ok / (1.0 + rttMs / 250.0);
             if (down) w = Math.min(w, 0.10); // pause is over: send a small share until it answers
             return Math.max(w, 0.01);
         }
