@@ -1,10 +1,11 @@
-AUTO SERVER BOOST update
-- Settings switch remains AUTO SERVER BOOST ON/OFF.
-- When enabled on a connected V2Ray/SlowDNS tunnel, the service runs a 1 MiB (1 MB) HTTPS download probe every 1 minute.
-- The probe is issued without VpnService.protect(), so Android routes it through the active VPN interface.
-- Two consecutive successful tests below 1.00 Mbps trigger a sequential DNSTT tunnel refresh.
-- A failed/timed-out test does not trigger a refresh.
-- Maximum intended payload: 1 MiB per test (about 60 MiB/hour at 1-minute intervals, excluding protocol overhead).
-- This measures the route; it cannot create bandwidth or exceed server/mobile-network capacity.
-Build note: Android compilation/APK generation has not been verified in this environment.
-- The automatic tunnel-refresh cooldown remains 3 minutes to avoid repeated disruption.
+AUTO SERVER BOOST (v1.7.10)
+- The 1 MiB download probe is removed. It ran inside the app, which is excluded from the VPN (addDisallowedApplication),
+  so it measured the direct network, not the tunnel; and a timeout reset its counter exactly when the tunnel was stuck.
+- New trigger: the same hev traffic counters the Speed log uses, read in ~8 s windows. Collapse = down < 0.15 Mbps and up >= 0.15 Mbps.
+- Remedy: UdpRelay.rotateAll() (new UDP source ports for every relay), at most once per 20 s. Field test: this brings the speed back.
+- Escalation: collapse lasting 4 minutes with no window of down >= 0.5 Mbps in between -> full reconnect (V2Ray profiles, needs Auto reconnect).
+- No data cost. Works for SSH + SlowDNS and V2Ray when the resolver relay is on.
+- Switches: AUTO SERVER BOOST (does all of the above) and "New UDP ports when speed collapses" (port change only, no reconnect). Either one enables the port change.
+- Query cap ("Stable speed mode") default is now OFF: field test showed it lowers the speed.
+- One-time migration on first start of 1.7.9: query cap -> OFF, port change on collapse -> ON.
+Build note: Kotlin changes are not compiled here; run the CI build first.

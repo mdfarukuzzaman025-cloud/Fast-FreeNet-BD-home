@@ -1,4 +1,4 @@
-# ARBDNEt VPN v1.7.7 - Android Studio project
+# ARBDNEt VPN v1.7.10 - Android Studio project
 
 Android VPN client with two engines, chosen by the selected server's type:
 
@@ -16,7 +16,7 @@ Both feed `hev-socks5-tunnel` through `127.0.0.1:41080`, which reads the Android
 - Logs with copy/clear, crash diagnostics
 - Settings: auto reconnect, timeout, keep alive, notifications, resolver relay
 - Resolver relay (default ON): stock dnstt talks to a local UDP relay that spreads its queries over all resolvers (SSH and V2Ray), adapting shares from answer rate and latency; see `UdpRelay.java`
-- Auto Server Boost (default ON, V2Ray): runs a capped 256 KiB HTTPS download probe every 1 minute while connected; two consecutive successful results below 1 Mbps trigger sequential DNSTT tunnel refresh. A three-minute refresh cooldown avoids repeated disruption. Failed probes do not trigger refresh. This measures the VPN route; it cannot increase remote server or carrier capacity.
+- Auto Server Boost (default ON): watches the real traffic counters (no test download, no extra data). When apps send but almost nothing comes back for ~8 s (down < 0.15 Mbps, up >= 0.15 Mbps), the resolver relay gets new UDP source ports, at most every 20 s. 4 minutes without recovery (V2Ray, Auto reconnect on) trigger a full reconnect. Field-tested: new UDP ports bring the speed back; restarting DNSTT sessions and capping the query rate did not help. It recovers from a slow spell; it cannot exceed server or carrier capacity.
   Test of the relay logic without a phone: `tools/relay-test/README.txt`
 
 ## Build

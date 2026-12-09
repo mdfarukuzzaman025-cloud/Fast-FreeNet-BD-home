@@ -213,35 +213,6 @@ class TunnelVpnService : VpnService() {
      * Watches the tunnel. If DNSTT or SSH dies the TUN would silently blackhole all traffic,
      * so we tear everything down and (if enabled) reconnect automatically.
      */
-    /** Downloads at most 1 MiB through the active VPN route and returns measured Mbps. */
-    private suspend fun runSpeedProbe1mb(): Double = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        val conn = (URL("https://speed.cloudflare.com/__down?bytes=1048576&cachebust=${System.currentTimeMillis()}").openConnection() as HttpURLConnection)
-        try {
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 20_000
-            conn.setRequestProperty("Cache-Control", "no-cache, no-store")
-            conn.setRequestProperty("Accept-Encoding", "identity")
-            val started = SystemClock.elapsedRealtimeNanos()
-            val code = conn.responseCode
-            if (code !in 200..299) throw java.io.IOException("HTTP $code")
-            var total = 0L
-            val buffer = ByteArray(8192)
-            conn.inputStream.use { input ->
-                while (total < 1024L * 1024L) {
-                    val n = input.read(buffer, 0, minOf(buffer.size.toLong(), 1024L * 1024L - total).toInt())
-                    if (n < 0) break
-                    total += n
-                }
-            }
-            val elapsed = (SystemClock.elapsedRealtimeNanos() - started).coerceAtLeast(1L) / 1_000_000_000.0
-            if (total < 32 * 1024L) throw java.io.IOException("Only $total bytes received")
-            total * 8.0 / elapsed / 1_000_000.0
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     private fun startMonitor() {
         monitor?.cancel()
         monitor = scope.launch {
@@ -251,12 +222,14 @@ class TunnelVpnService : VpnService() {
             var statRx = TrafficCounter.rx.get()
             var statTx = TrafficCounter.tx.get()
             var statQ = UdpRelay.QUERIES.get()
-            var lowSpeedTests = 0       // consecutive 1 MB tests below the boost threshold
-            var lastBoostTest = upSince
-            var collapsedMinutes = 0    // consecutive windows with upload active but almost no download
-            var lastAutoRefresh = 0L
             var lastRegular = 0L
-            var lastCollapse = 0L
+            // Auto Server Boost collapse watch (v1.7.10): ~8 s windows of the same hev counters, no test traffic.
+            var colT = upSince
+            var colRx = TrafficCounter.rx.get()
+            var colTx = TrafficCounter.tx.get()
+            var lastRotate = 0L
+            var collapseStreak = 0      // port changes in a row that did not bring the speed back
+            var collapseSince = 0L      // when the current collapse began (0 = speed is fine)
             while (true) {
                 // V2Ray profiles check less often (battery); SSH profiles keep the original 4 s.
                 delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
@@ -289,37 +262,39 @@ class TunnelVpnService : VpnService() {
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )
                     statT = tNow; statRx = rxNow; statTx = txNow
-                    // Auto Server Boost now uses a real, capped 1 MB HTTPS download probe every 1 minute.
-                    // The probe runs from the VPN app process without protect(), so it follows the VPN route.
-                    if (currentKind == ProfileKind.V2RAY && SettingsStore(applicationContext).autoServerBoost &&
-                        tNow - lastBoostTest >= 60_000L && V2RayEngine.tunnelsText().isNotEmpty()
-                    ) {
-                        lastBoostTest = tNow
-                        val testedMbps = runCatching { runSpeedProbe1mb() }.getOrNull()
-                        if (testedMbps == null) {
-                            lowSpeedTests = 0
-                            appendLog("AUTO SERVER BOOST: 1 MB data test failed or timed out; no tunnel change made.")
-                        } else {
-                            appendLog("AUTO SERVER BOOST: 1 MB VPN data test = %.2f Mbps.".format(testedMbps))
-                            if (testedMbps < 1.0) lowSpeedTests++ else lowSpeedTests = 0
-                            if (lowSpeedTests >= 2 && (lastAutoRefresh == 0L || tNow - lastAutoRefresh >= 3 * 60_000L)) {
-                                lastAutoRefresh = tNow
-                                lowSpeedTests = 0
-                                appendLog("AUTO SERVER BOOST: two consecutive tests below 1.00 Mbps; refreshing DNSTT tunnels one at a time.")
-                                V2RayEngine.refreshTunnels { appendLog(it) }
+                }
+
+                // AUTO SERVER BOOST (v1.7.9). Field test: when the speed collapses (apps send, almost nothing comes back),
+                // new UDP source ports for the resolver relay bring the speed back; restarting DNSTT sessions did not, and
+                // a query-rate cap made things slower. So: detect the collapse from hev's own counters (no test download,
+                // no data cost) and give the relay new ports. If several port changes in a row do not help, reconnect.
+                var boostLost = false  // Kotlin 2.0: no break out of a lambda, so a flag is used
+                val bst = SettingsStore(applicationContext)
+                if (tNow - colT >= 8_000) {
+                    val cs = (tNow - colT) / 1000.0
+                    val rxN = TrafficCounter.rx.get()
+                    val txN = TrafficCounter.tx.get()
+                    val cDown = (rxN - colRx).coerceAtLeast(0) * 8 / cs / 1_000_000.0
+                    val cUp = (txN - colTx).coerceAtLeast(0) * 8 / cs / 1_000_000.0
+                    colT = tNow; colRx = rxN; colTx = txN
+                    if ((bst.autoServerBoost || bst.rotateOnCollapse) && cDown < 0.15 && cUp >= 0.15) {
+                        if (collapseSince == 0L) collapseSince = tNow
+                        if (tNow - lastRotate >= 20_000L) {
+                            lastRotate = tNow
+                            collapseStreak++
+                            val n = UdpRelay.rotateAll()
+                            appendLog("AUTO SERVER BOOST: speed collapsed (down %.2f / up %.2f Mbps); relay moved to new UDP ports (%d relays), try %d.".format(cDown, cUp, n, collapseStreak))
+                            if (tNow - collapseSince >= 240_000L && bst.autoServerBoost && bst.autoReconnect && currentKind == ProfileKind.V2RAY) {
+                                handleTunnelLost("AUTO SERVER BOOST: speed did not recover for 4 minutes ($collapseStreak port changes); reconnecting.")
+                                boostLost = true
                             }
                         }
-                    }
-                    // Speed collapsed (sending, almost nothing back): new UDP source ports for the relay.
-                    if (down < 0.15 && up >= 0.15) collapsedMinutes++ else collapsedMinutes = 0
-                    if (collapsedMinutes >= 1 && currentKind == ProfileKind.V2RAY &&
-                        SettingsStore(applicationContext).rotateOnCollapse && tNow - lastCollapse >= 2 * 60_000
-                    ) {
-                        lastCollapse = tNow
-                        collapsedMinutes = 0
-                        appendLog("Speed collapsed: relay moved to new UDP ports (${UdpRelay.rotateAll()} relays). Watch the next Speed line.")
+                    } else if (cDown >= 0.5) {
+                        collapseStreak = 0
+                        collapseSince = 0L
                     }
                 }
+                if (boostLost) break
 
                 if (!engineHealthy()) {
                     handleTunnelLost("Tunnel dropped (SSH or DNSTT ended).")

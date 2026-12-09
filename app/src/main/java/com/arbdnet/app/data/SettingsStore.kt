@@ -6,6 +6,14 @@ import android.content.Context
 class SettingsStore(context: Context) {
     private val p = context.getSharedPreferences("arbdnet_settings", Context.MODE_PRIVATE)
 
+    init {
+        // v1.7.9 one-time tuning from field tests: the query cap made the speed worse (OFF is faster), and new UDP ports
+        // on a speed collapse bring the speed back. Applied once, so the person can still change both afterwards.
+        if (!p.getBoolean("tune_v179", false)) {
+            p.edit().putInt("query_cap", 0).putBoolean("rotate_on_collapse", true).putBoolean("tune_v179", true).apply()
+        }
+    }
+
     var autoReconnect: Boolean
         get() = p.getBoolean("auto_reconnect", true)
         set(v) { p.edit().putBoolean("auto_reconnect", v).apply() }
@@ -73,9 +81,9 @@ class SettingsStore(context: Context) {
         get() = autoServerBoost
         set(v) { autoServerBoost = v }
 
-    /** Test (v1.7.5): when the speed collapses, give the resolver relay new UDP source ports. Default OFF since v1.7.6. */
+    /** Test (v1.7.5): when the speed collapses, give the resolver relay new UDP source ports. Default ON again since v1.7.9 (field test: it brings the speed back). */
     var rotateOnCollapse: Boolean
-        get() = p.getBoolean("rotate_on_collapse", false)
+        get() = p.getBoolean("rotate_on_collapse", true)
         set(v) { p.edit().putBoolean("rotate_on_collapse", v).apply() }
 
     /** Test (v1.7.5): give the relay new UDP source ports every 90 s, even when the speed is fine. Default OFF since v1.7.6. */
@@ -88,7 +96,7 @@ class SettingsStore(context: Context) {
      * (3-7 Mbps for 1-2 minutes) followed by 3-5 minutes of ~0.03 Mbps; a cap may keep it below whatever throttles. Only with the relay.
      */
     var queryCap: Int
-        get() = p.getInt("query_cap", 250)
+        get() = p.getInt("query_cap", 0)
         set(v) { p.edit().putInt("query_cap", v).apply() }
 
     var connectTimeoutSec: Int

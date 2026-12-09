@@ -510,10 +510,10 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                     Switch(checked = boost, onCheckedChange = { boost = it; settings.autoServerBoost = it })
                 }
                 Text(
-                    "When enabled and the VPN is connected, runs a 1 MB data speed test every 1 minute. " +
-                        "After two consecutive results below 1 Mbps, it refreshes DNSTT tunnels one at a time. " +
-                        "The test uses mobile data and may consume up to about 60 MB per hour. It can help recover a better path, " +
-                        "but cannot exceed the remote server or mobile-network capacity.",
+                    "Watches your real traffic (no test download, no extra data). When apps are sending but almost nothing comes back " +
+                        "for about 8 seconds, it gives the resolver relay new UDP ports, at most every 20 seconds. " +
+                        "If the speed has not recovered after 4 minutes, it reconnects (V2Ray, needs Auto reconnect). " +
+                        "It helps recover from a slow spell, but cannot exceed the server or mobile-network capacity.",
                     color = Muted, fontSize = 12.sp
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

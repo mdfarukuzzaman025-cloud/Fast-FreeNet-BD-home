@@ -309,3 +309,20 @@ prevents the collapse at all. The 1.7.5 port-change switches stay (default OFF).
 - Settings description updated; estimated maximum probe payload is about 15 MiB/hour if every probe downloads the full 256 KiB.
 - Kept the two-consecutive-low-results trigger and 3-minute tunnel-refresh cooldown.
 - APK compilation/device validation still needs to be run; source ZIP modification is not proof of a successful Android build.
+
+
+--- v1.7.9 (NOT yet built or tested on a phone) ---
+Goal: speed. Field results from the phone: query cap (250/400/150) makes it slower, OFF is faster; "New UDP ports when speed collapses" ON brings the speed back.
+1. Query cap default OFF (0). One-time migration (pref tune_v179) sets query_cap=0 and rotate_on_collapse=true on first start of this version.
+2. Auto Server Boost reworked: the 1 MiB download probe is gone (it was not going through the VPN, because the app is excluded with addDisallowedApplication,
+   and a timeout reset its counter). The trigger now uses hev traffic counters in ~16 s windows (down < 0.15 and up >= 0.15 Mbps), remedy = UdpRelay.rotateAll(),
+   at most every 45 s. Six port changes in a row without recovery (down >= 0.5 resets the count) -> full reconnect (V2Ray + Auto reconnect). No data cost.
+3. Port change on collapse now also works for SSH + SlowDNS (relay is shared). "Every 90 s" switch unchanged, default OFF.
+4. The old DNSTT-session refresh (refreshTunnels) is no longer called.
+Unverified: compile (Kotlin 2.0: break inside lambdas avoided with a flag); that 16 s / 45 s / 6 tries are good numbers; false triggers during a pure upload
+(ACK traffic can look like down < 0.15: costs only a short relay port change, reconnect needs 6 in a row).
+
+--- v1.7.10 (NOT yet built or tested on a phone) ---
+Faster collapse recovery (idea #3): collapse window 16 s -> 8 s, port-change cooldown 45 s -> 20 s. Reconnect escalation is now time based
+(collapse lasting 4 minutes without a window of down >= 0.5 Mbps) instead of "6 tries", so the shorter cooldown does not cause an early reconnect.
+Unverified: compile; more false triggers during pure uploads (cost: a short port change only); whether 8 s / 20 s is better than 16 s / 45 s on the phone.
