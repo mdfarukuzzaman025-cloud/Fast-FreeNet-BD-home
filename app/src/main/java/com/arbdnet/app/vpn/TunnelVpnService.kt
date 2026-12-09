@@ -220,9 +220,11 @@ class TunnelVpnService : VpnService() {
             var statRx = TrafficCounter.rx.get()
             var statTx = TrafficCounter.tx.get()
             var statQ = UdpRelay.QUERIES.get()
-            var lowMinutes = 0          // minutes in a row with apps sending but (almost) nothing coming back
+            var lowMinutes = 0          // consecutive one-minute windows with upload but almost no download
             var lastRegular = 0L
             var lastCollapse = 0L
+            var lastAutoRefresh = 0L
+            val autoRefreshCooldownMs = 5 * 60_000L
             while (true) {
                 // V2Ray profiles check less often (battery); SSH profiles keep the original 4 s.
                 delay(if (currentKind == ProfileKind.V2RAY) 8000 else 4000)
@@ -253,10 +255,25 @@ class TunnelVpnService : VpnService() {
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )
                     statT = tNow; statRx = rxNow; statTx = txNow
-                    // Speed collapsed (sending, almost nothing back): new UDP source ports for the relay.
+                    // Count only active-upload windows: idle apps must never trigger a refresh.
                     if (down < 0.15 && up >= 0.15) lowMinutes++ else lowMinutes = 0
+
+                    // Auto Refresh was previously stored in SettingsStore but never called.
+                    // After two consecutive low-download windows, refresh DNSTT sessions gradually;
+                    // the V2Ray watchdog restarts each failed session while the other tunnels stay up.
+                    val settings = SettingsStore(applicationContext)
+                    if (currentKind == ProfileKind.V2RAY && settings.autoRefresh && lowMinutes >= 2 &&
+                        tNow - lastAutoRefresh >= autoRefreshCooldownMs
+                    ) {
+                        lastAutoRefresh = tNow
+                        lowMinutes = 0
+                        appendLog("Auto Refresh: upload is active but download stayed very low for 2 minutes; refreshing DNSTT tunnels one by one (VPN stays connected).")
+                        V2RayEngine.refreshTunnels { line -> appendLog(line) }
+                    }
+
+                    // Optional experiment only: port rotation remains OFF by default.
                     if (lowMinutes >= 1 && currentKind == ProfileKind.V2RAY &&
-                        SettingsStore(applicationContext).rotateOnCollapse && tNow - lastCollapse >= 2 * 60_000
+                        settings.rotateOnCollapse && tNow - lastCollapse >= 2 * 60_000
                     ) {
                         lastCollapse = tNow
                         lowMinutes = 0
