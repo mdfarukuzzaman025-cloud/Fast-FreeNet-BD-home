@@ -510,9 +510,9 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                     Switch(checked = boost, onCheckedChange = { boost = it; settings.autoServerBoost = it })
                 }
                 Text(
-                    "When enabled and the VPN is connected, runs a small 256 KB data speed test every 3 minutes. " +
+                    "When enabled and the VPN is connected, runs a 1 MB data speed test every 1 minute. " +
                         "After two consecutive results below 1 Mbps, it refreshes DNSTT tunnels one at a time. " +
-                        "The test uses mobile data and may consume up to about 5 MB per hour. It can help recover a better path, " +
+                        "The test uses mobile data and may consume up to about 60 MB per hour. It can help recover a better path, " +
                         "but cannot exceed the remote server or mobile-network capacity.",
                     color = Muted, fontSize = 12.sp
                 )

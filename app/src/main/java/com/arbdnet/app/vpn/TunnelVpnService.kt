@@ -213,9 +213,9 @@ class TunnelVpnService : VpnService() {
      * Watches the tunnel. If DNSTT or SSH dies the TUN would silently blackhole all traffic,
      * so we tear everything down and (if enabled) reconnect automatically.
      */
-    /** Downloads at most 256 KiB through the active VPN route and returns measured Mbps. */
-    private suspend fun runSpeedProbe256k(): Double = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        val conn = (URL("https://speed.cloudflare.com/__down?bytes=262144&cachebust=${System.currentTimeMillis()}").openConnection() as HttpURLConnection)
+    /** Downloads at most 1 MiB through the active VPN route and returns measured Mbps. */
+    private suspend fun runSpeedProbe1mb(): Double = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val conn = (URL("https://speed.cloudflare.com/__down?bytes=1048576&cachebust=${System.currentTimeMillis()}").openConnection() as HttpURLConnection)
         try {
             conn.requestMethod = "GET"
             conn.connectTimeout = 10_000
@@ -228,8 +228,8 @@ class TunnelVpnService : VpnService() {
             var total = 0L
             val buffer = ByteArray(8192)
             conn.inputStream.use { input ->
-                while (total < 256L * 1024L) {
-                    val n = input.read(buffer, 0, minOf(buffer.size.toLong(), 256L * 1024L - total).toInt())
+                while (total < 1024L * 1024L) {
+                    val n = input.read(buffer, 0, minOf(buffer.size.toLong(), 1024L * 1024L - total).toInt())
                     if (n < 0) break
                     total += n
                 }
@@ -251,7 +251,7 @@ class TunnelVpnService : VpnService() {
             var statRx = TrafficCounter.rx.get()
             var statTx = TrafficCounter.tx.get()
             var statQ = UdpRelay.QUERIES.get()
-            var lowSpeedTests = 0       // consecutive 256 KB tests below the boost threshold
+            var lowSpeedTests = 0       // consecutive 1 MB tests below the boost threshold
             var lastBoostTest = upSince
             var collapsedMinutes = 0    // consecutive windows with upload active but almost no download
             var lastAutoRefresh = 0L
@@ -289,18 +289,18 @@ class TunnelVpnService : VpnService() {
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )
                     statT = tNow; statRx = rxNow; statTx = txNow
-                    // Auto Server Boost now uses a real, capped 256 KB HTTPS download probe every 3 minutes.
+                    // Auto Server Boost now uses a real, capped 1 MB HTTPS download probe every 1 minute.
                     // The probe runs from the VPN app process without protect(), so it follows the VPN route.
                     if (currentKind == ProfileKind.V2RAY && SettingsStore(applicationContext).autoServerBoost &&
-                        tNow - lastBoostTest >= 3 * 60_000L && V2RayEngine.tunnelsText().isNotEmpty()
+                        tNow - lastBoostTest >= 60_000L && V2RayEngine.tunnelsText().isNotEmpty()
                     ) {
                         lastBoostTest = tNow
-                        val testedMbps = runCatching { runSpeedProbe256k() }.getOrNull()
+                        val testedMbps = runCatching { runSpeedProbe1mb() }.getOrNull()
                         if (testedMbps == null) {
                             lowSpeedTests = 0
-                            appendLog("AUTO SERVER BOOST: 256 KB data test failed or timed out; no tunnel change made.")
+                            appendLog("AUTO SERVER BOOST: 1 MB data test failed or timed out; no tunnel change made.")
                         } else {
-                            appendLog("AUTO SERVER BOOST: 256 KB VPN data test = %.2f Mbps.".format(testedMbps))
+                            appendLog("AUTO SERVER BOOST: 1 MB VPN data test = %.2f Mbps.".format(testedMbps))
                             if (testedMbps < 1.0) lowSpeedTests++ else lowSpeedTests = 0
                             if (lowSpeedTests >= 2 && (lastAutoRefresh == 0L || tNow - lastAutoRefresh >= 3 * 60_000L)) {
                                 lastAutoRefresh = tNow

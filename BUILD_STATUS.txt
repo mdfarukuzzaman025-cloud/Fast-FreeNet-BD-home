@@ -302,3 +302,10 @@ prevents the collapse at all. The 1.7.5 port-change switches stay (default OFF).
 - Idle periods do not trigger refresh; refreshes have a 3-minute cooldown and stop if a tunnel does not recover.
 - Existing resolver relay continues adaptive query distribution based on resolver answer rate and latency. This is recovery/path selection, not a way to exceed remote server or carrier capacity.
 - Android APK build/device validation has not yet been performed for this source update.
+
+
+## v1.7.8 - Auto Server Boost interval adjustment
+- Changed the capped 256 KiB VPN-route speed probe interval from 3 minutes to 1 minute.
+- Settings description updated; estimated maximum probe payload is about 15 MiB/hour if every probe downloads the full 256 KiB.
+- Kept the two-consecutive-low-results trigger and 3-minute tunnel-refresh cooldown.
+- APK compilation/device validation still needs to be run; source ZIP modification is not proof of a successful Android build.
