@@ -1,11 +1,13 @@
-AUTO SERVER BOOST (v1.7.10)
+AUTO SERVER BOOST (v1.7.11)
 - The 1 MiB download probe is removed. It ran inside the app, which is excluded from the VPN (addDisallowedApplication),
   so it measured the direct network, not the tunnel; and a timeout reset its counter exactly when the tunnel was stuck.
 - New trigger: the same hev traffic counters the Speed log uses, read in ~8 s windows. Collapse = down < 0.15 Mbps and up >= 0.15 Mbps.
-- Remedy: UdpRelay.rotateAll() (new UDP source ports for every relay), at most once per 20 s. Field test: this brings the speed back.
-- Escalation: collapse lasting 4 minutes with no window of down >= 0.5 Mbps in between -> full reconnect (V2Ray profiles, needs Auto reconnect).
+- Remedy: UdpRelay.rotateAll() (new UDP source ports for every relay), first try after 20 s, later tries at most every 45 s. Field test: this brings the speed back.
+- Escalation: collapse lasting 10 minutes (at most one boost reconnect per 30 minutes) with no window of down >= 0.5 Mbps in between -> full reconnect (V2Ray profiles, needs Auto reconnect).
 - No data cost. Works for SSH + SlowDNS and V2Ray when the resolver relay is on.
 - Switches: AUTO SERVER BOOST (does all of the above) and "New UDP ports when speed collapses" (port change only, no reconnect). Either one enables the port change.
 - Query cap ("Stable speed mode") default is now OFF: field test showed it lowers the speed.
 - One-time migration on first start of 1.7.9: query cap -> OFF, port change on collapse -> ON.
 Build note: Kotlin changes are not compiled here; run the CI build first.
+
+Logs "speed is back ... after N port change(s)" so it is visible whether port changes help.

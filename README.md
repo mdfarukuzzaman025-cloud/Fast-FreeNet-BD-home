@@ -1,4 +1,4 @@
-# ARBDNEt VPN v1.7.10 - Android Studio project
+# ARBDNEt VPN v1.7.12 - Android Studio project
 
 Android VPN client with two engines, chosen by the selected server's type:
 
@@ -16,7 +16,7 @@ Both feed `hev-socks5-tunnel` through `127.0.0.1:41080`, which reads the Android
 - Logs with copy/clear, crash diagnostics
 - Settings: auto reconnect, timeout, keep alive, notifications, resolver relay
 - Resolver relay (default ON): stock dnstt talks to a local UDP relay that spreads its queries over all resolvers (SSH and V2Ray), adapting shares from answer rate and latency; see `UdpRelay.java`
-- Auto Server Boost (default ON): watches the real traffic counters (no test download, no extra data). When apps send but almost nothing comes back for ~8 s (down < 0.15 Mbps, up >= 0.15 Mbps), the resolver relay gets new UDP source ports, at most every 20 s. 4 minutes without recovery (V2Ray, Auto reconnect on) trigger a full reconnect. Field-tested: new UDP ports bring the speed back; restarting DNSTT sessions and capping the query rate did not help. It recovers from a slow spell; it cannot exceed server or carrier capacity.
+- Auto Server Boost (default ON): watches the real traffic counters (no test download, no extra data). When apps send but almost nothing comes back for ~8 s (down < 0.15 Mbps, up >= 0.15 Mbps), the resolver relay gets new UDP source ports, first try at once, then at most every 45 s; the log says when the speed is back. 10 minutes without recovery (V2Ray, Auto reconnect on) trigger one full reconnect, at most every 30 minutes. Field-tested: new UDP ports bring the speed back; restarting DNSTT sessions and capping the query rate did not help. It recovers from a slow spell; it cannot exceed server or carrier capacity.
   Test of the relay logic without a phone: `tools/relay-test/README.txt`
 
 ## Build
@@ -26,3 +26,5 @@ Local Android Studio builds need `app/src/main/jniLibs/<abi>/libdnstt.so` and `l
 in `app/src/main/cpp/hev-socks5-tunnel` to be present first.
 
 See `BUILD_STATUS.txt` for per-version notes and what is still untested.
+
+- v1.7.12: the "Speed last" log line now ends with "per tunnel t0=<queries/s>q/<answer kbit/s>kb ..." (resolver relay on), to see which DNSTT tunnel carries the traffic and whether one is stuck while the others work.

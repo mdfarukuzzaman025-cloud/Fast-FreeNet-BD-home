@@ -48,6 +48,8 @@ class TunnelVpnService : VpnService() {
         private const val CHANNEL_ID = "arbdnet_vpn"
         private const val NOTIF_ID = 1001
         private const val MAX_AUTO_RECONNECT = 5
+        /** Last reconnect started by Auto Server Boost (survives the service restart it causes). */
+        @Volatile private var lastBoostReconnect = 0L
         /** V2Ray: apps keep sending but nothing comes back for this long -> the tunnel is stuck. */
         private const val STALL_MS = 60_000L
 
@@ -256,9 +258,11 @@ class TunnelVpnService : VpnService() {
                     val qps = (qNow - statQ) / secs
                     statQ = qNow
                     val tun = if (currentKind == ProfileKind.V2RAY) V2RayEngine.tunnelsText() else ""
+                    val perTunnel = UdpRelay.tunnelStatsText(secs)
                     appendLog(
                         "Speed last ${secs.toInt()}s: down %.2f Mbps, up %.2f Mbps, %d queries/s".format(down, up, qps.toInt()) +
                             (if (tun.isNotEmpty()) " | tunnels $tun, restarts ${V2RayEngine.restarts.get()}" else "") +
+                            (if (perTunnel.isNotEmpty()) " | per tunnel $perTunnel" else "") +
                             (if (TrafficCounter.visible.value) "" else " | screen off/app hidden")
                     )
                     statT = tNow; statRx = rxNow; statTx = txNow
@@ -279,17 +283,25 @@ class TunnelVpnService : VpnService() {
                     colT = tNow; colRx = rxN; colTx = txN
                     if ((bst.autoServerBoost || bst.rotateOnCollapse) && cDown < 0.15 && cUp >= 0.15) {
                         if (collapseSince == 0L) collapseSince = tNow
-                        if (tNow - lastRotate >= 20_000L) {
+                        // First port change fast; if it did not help, keep the gaps longer so the relay is not reset all the time.
+                        if (tNow - lastRotate >= (if (collapseStreak == 0) 20_000L else 45_000L)) {
                             lastRotate = tNow
                             collapseStreak++
                             val n = UdpRelay.rotateAll()
                             appendLog("AUTO SERVER BOOST: speed collapsed (down %.2f / up %.2f Mbps); relay moved to new UDP ports (%d relays), try %d.".format(cDown, cUp, n, collapseStreak))
-                            if (tNow - collapseSince >= 240_000L && bst.autoServerBoost && bst.autoReconnect && currentKind == ProfileKind.V2RAY) {
-                                handleTunnelLost("AUTO SERVER BOOST: speed did not recover for 4 minutes ($collapseStreak port changes); reconnecting.")
+                            if (tNow - collapseSince >= 600_000L &&
+                                (lastBoostReconnect == 0L || tNow - lastBoostReconnect >= 1_800_000L) &&
+                                bst.autoServerBoost && bst.autoReconnect && currentKind == ProfileKind.V2RAY) {
+                                // v1.7.10 field log: reconnecting every 4 minutes never brought the speed back. Rare now.
+                                lastBoostReconnect = tNow
+                                handleTunnelLost("AUTO SERVER BOOST: no recovery for 10 minutes ($collapseStreak port changes); reconnecting once.")
                                 boostLost = true
                             }
                         }
                     } else if (cDown >= 0.5) {
+                        if (collapseSince != 0L) {
+                            appendLog("AUTO SERVER BOOST: speed is back (down %.2f Mbps) %d s after the collapse began, after %d port change(s).".format(cDown, (tNow - collapseSince) / 1000, collapseStreak))
+                        }
                         collapseStreak = 0
                         collapseSince = 0L
                     }

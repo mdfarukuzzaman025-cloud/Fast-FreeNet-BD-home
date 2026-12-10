@@ -326,3 +326,18 @@ Unverified: compile (Kotlin 2.0: break inside lambdas avoided with a flag); that
 Faster collapse recovery (idea #3): collapse window 16 s -> 8 s, port-change cooldown 45 s -> 20 s. Reconnect escalation is now time based
 (collapse lasting 4 minutes without a window of down >= 0.5 Mbps) instead of "6 tries", so the shorter cooldown does not cause an early reconnect.
 Unverified: compile; more false triggers during pure uploads (cost: a short port change only); whether 8 s / 20 s is better than 16 s / 45 s on the phone.
+
+--- v1.7.11 (NOT yet built or tested on a phone) ---
+From the v1.7.10 phone log (fast.com test, 08:06-08:35): the collapse was real (down 0.02 Mbps during fast.com), ~30 port changes and 6 full reconnects
+(every 4 minutes) never brought the speed back, so those did not help in that log (the problem there looks outside the app: server/path/resolvers - unverified).
+1. Boost reconnect now only after 10 minutes of collapse and at most once per 30 minutes (static lastBoostReconnect).
+2. First port change after 20 s, later ones at most every 45 s (less relay churn).
+3. Log line "speed is back ... after N port change(s)" to measure whether port changes help.
+4. UdpRelay.start(): retries the bind up to 3 s on EADDRINUSE (relay used to fall back to one resolver per tunnel after a quick reconnect).
+Unverified: compile; whether the bind retry cures EADDRINUSE; whether port changes help at all in a long collapse.
+
+--- v1.7.12 (NOT yet built or tested on a phone) ---
+Diagnostics only, no behaviour change. Field report: fast.com (many parallel connections) stays fast, YouTube (few long connections) is fast first and then slow.
+Hypothesis (unproven): Xray round-robins each NEW connection over the 6 tunnels blind to their health, so a long video connection can sit on a slow or stuck tunnel.
+The speed log now shows per tunnel queries/s and answer kbit/s ("per tunnel t0=..q/..kb t1=..."): a stuck tunnel would show ~0 while others carry data.
+Cannot be done client-only: splitting one connection over several tunnels needs bonding support on the server.

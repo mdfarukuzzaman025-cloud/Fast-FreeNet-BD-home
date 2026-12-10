@@ -202,7 +202,19 @@ public final class UdpRelay {
 
     public void start() throws IOException {
         if (resolvers.isEmpty()) throw new IOException("no resolvers");
-        DatagramSocket l = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort));
+        // After a reconnect the previous session's port can still be held for a moment (EADDRINUSE in the v1.7.10 log):
+        // wait for it instead of silently dropping to "one resolver per tunnel".
+        DatagramSocket l = null;
+        IOException bindError = null;
+        for (int attempt = 0; attempt < 15 && l == null; attempt++) {
+            try {
+                l = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort));
+            } catch (java.net.BindException e) {
+                bindError = e;
+                try { Thread.sleep(200); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        if (l == null) throw (bindError != null ? bindError : new IOException("bind failed"));
         try { l.setReceiveBufferSize(1 << 20); l.setSendBufferSize(1 << 20); } catch (Exception ignored) { }
         l.setSoTimeout(1000);
         DatagramSocket[] u = new DatagramSocket[resolvers.size()];
@@ -269,6 +281,28 @@ public final class UdpRelay {
     public static volatile int maxQps = 0;
     /** Queries forwarded to resolvers since the app started (for the queries/s figure in the log). */
     public static final java.util.concurrent.atomic.AtomicLong QUERIES = new java.util.concurrent.atomic.AtomicLong();
+
+    // v1.7.12 diagnostics: per relay (= per DNSTT tunnel) queries sent and answer bytes received.
+    private final java.util.concurrent.atomic.AtomicLong qOut = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong bytesIn = new java.util.concurrent.atomic.AtomicLong();
+    private long lastQ, lastB;
+
+    /** "t0=120q/310kb t1=..." since the previous call: queries/s and answer kbit/s of every tunnel's relay. */
+    public static synchronized String tunnelStatsText(double secs) {
+        java.util.List<UdpRelay> l = new ArrayList<>(OPEN);
+        l.sort((a, b) -> Integer.compare(a.listenPort, b.listenPort));
+        StringBuilder sb = new StringBuilder();
+        for (UdpRelay r : l) {
+            long q = r.qOut.get(), b = r.bytesIn.get();
+            double qps = (q - r.lastQ) / secs;
+            double kbps = (b - r.lastB) * 8 / secs / 1000.0;
+            r.lastQ = q; r.lastB = b;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append('t').append(r.listenPort - BASE_PORT)
+              .append(String.format(java.util.Locale.US, "=%.0fq/%.0fkb", qps, kbps));
+        }
+        return sb.toString();
+    }
     private static final Object SLOT = new Object();
     private static long nextSlot = 0;
 
@@ -342,6 +376,7 @@ public final class UdpRelay {
                 pending.put((idx << 16) | id, now());
                 r.onSent();
                 QUERIES.incrementAndGet();
+                qOut.incrementAndGet();
             } catch (IOException e) {
                 if (!running) break;
                 noteLost(r, r.onLost(now()));
@@ -380,6 +415,7 @@ public final class UdpRelay {
             }
             int len = p.getLength();
             if (len < 12) continue;
+            bytesIn.addAndGet(len);
             int id = ((buf[0] & 0xFF) << 8) | (buf[1] & 0xFF);
             Long t0 = pending.remove((idx << 16) | id);
             if (t0 != null) {

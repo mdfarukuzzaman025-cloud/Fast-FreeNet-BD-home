@@ -511,9 +511,9 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 }
                 Text(
                     "Watches your real traffic (no test download, no extra data). When apps are sending but almost nothing comes back " +
-                        "for about 8 seconds, it gives the resolver relay new UDP ports, at most every 20 seconds. " +
-                        "If the speed has not recovered after 4 minutes, it reconnects (V2Ray, needs Auto reconnect). " +
-                        "It helps recover from a slow spell, but cannot exceed the server or mobile-network capacity.",
+                        "for about 8 seconds, it gives the resolver relay new UDP ports (first try at once, then at most every 45 seconds) " +
+                        "and writes to the log whether the speed came back. If there is no recovery for 10 minutes it reconnects once " +
+                        "(V2Ray, needs Auto reconnect). It cannot exceed the server or mobile-network capacity.",
                     color = Muted, fontSize = 12.sp
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
