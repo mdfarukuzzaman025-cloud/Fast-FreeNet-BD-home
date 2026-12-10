@@ -341,3 +341,12 @@ Diagnostics only, no behaviour change. Field report: fast.com (many parallel con
 Hypothesis (unproven): Xray round-robins each NEW connection over the 6 tunnels blind to their health, so a long video connection can sit on a slow or stuck tunnel.
 The speed log now shows per tunnel queries/s and answer kbit/s ("per tunnel t0=..q/..kb t1=..."): a stuck tunnel would show ~0 while others carry data.
 Cannot be done client-only: splitting one connection over several tunnels needs bonding support on the server.
+
+--- v1.7.13 (NOT yet built or tested on a phone) ---
+From the v1.7.12 per-tunnel log (09:20-09:41): in a collapse usually ONE tunnel is busy, pegged at ~235-270 queries/s (~16 in flight / ~65 ms), the other five idle (2-10 q/s);
+the busy tunnel changes every 1-2 minutes. When all six tunnels were busy (09:24) the app got 13.4 Mbps. So one connection is limited by the per-tunnel query ceiling,
+and Xray gives a long connection (YouTube) to a single tunnel. Resolvers answered 100% at ~700 q/s total, so rate limiting was not visible.
+Change: CI DNSTT_POLL_LIMIT 16 -> 32 (libdnstt.so only; the step still falls back to stock dnstt if the constant is missing or the build fails).
+NOT explained: during the collapse the busy tunnel moved ~1.5 Mbps of DNS answer bytes while the app saw ~0.01 Mbps down (answer bytes include the echoed query name, so they are not goodput;
+retransmits or an upload of ~1 Mbps through that tunnel are possible). Port changes (13 in a row) and one boost reconnect did not bring the speed back (one recovery in ~20 collapses,
+at the moment all tunnels were busy). Unverified: that 32 helps, that it does not trigger resolver rate limiting.
