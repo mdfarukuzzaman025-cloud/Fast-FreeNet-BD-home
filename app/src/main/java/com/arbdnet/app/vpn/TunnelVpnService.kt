@@ -344,14 +344,17 @@ class TunnelVpnService : VpnService() {
     private fun startStats() {
         statsJob?.cancel()
         statsJob = scope.launch {
-            var lastTx = 0L
-            var lastRx = 0L
+            // v1.7.14: names say what the numbers are. hev's "tx" is what the apps DOWNLOADED, its "rx" what they UPLOADED
+            // (the swap below, found with the v1.7.2 screenshot). Before 1.7.14 the stall test below used them the other
+            // way round ("upload grew = something came back"), so it could never see "apps send, nothing comes back".
+            var lastDown = 0L
+            var lastUp = 0L
             var stallSince = 0L
-            var txAtStall = 0L
+            var upAtStall = 0L
             // hev counters may carry over from an earlier run: count only what is new in this session.
             val b0 = Tun2Socks.stats()
-            val baseTx = if (b0 != null && b0.size >= 4) b0[1] else 0L
-            val baseRx = if (b0 != null && b0.size >= 4) b0[3] else 0L
+            val baseDown = if (b0 != null && b0.size >= 4) b0[1] else 0L
+            val baseUp = if (b0 != null && b0.size >= 4) b0[3] else 0L
             while (true) {
                 if (TrafficCounter.visible.value) {
                     delay(1000)
@@ -362,22 +365,20 @@ class TunnelVpnService : VpnService() {
                 if (stopping) break
                 val st = Tun2Socks.stats() ?: continue
                 if (st.size < 4) continue
-                val tx = (st[1] - baseTx).coerceAtLeast(0L)
-                val rx = (st[3] - baseRx).coerceAtLeast(0L)
-                // hev counts from the TUN's point of view, so for V2Ray its "tx" is what the apps downloaded.
-                // Your screenshot (28 MB down / 67 MB up during a speed test) showed the two swapped, so they are swapped here.
-                TrafficCounter.tx.set(rx)
-                TrafficCounter.rx.set(tx)
+                val down = (st[1] - baseDown).coerceAtLeast(0L)
+                val up = (st[3] - baseUp).coerceAtLeast(0L)
+                TrafficCounter.rx.set(down)
+                TrafficCounter.tx.set(up)
                 val now = SystemClock.elapsedRealtime()
-                if (rx > lastRx) {
+                if (down > lastDown) {
                     stallSince = 0L // something came back: alive
-                } else if (tx > lastTx && stallSince == 0L) {
+                } else if (up > lastUp && stallSince == 0L) {
                     stallSince = now
-                    txAtStall = lastTx
+                    upAtStall = lastUp
                 }
-                lastTx = tx
-                lastRx = rx
-                if (stallSince != 0L && now - stallSince >= STALL_MS && tx - txAtStall >= 4096) {
+                lastDown = down
+                lastUp = up
+                if (stallSince != 0L && now - stallSince >= STALL_MS && up - upAtStall >= 4096) {
                     handleTunnelLost("No data came back for ${STALL_MS / 1000} s while apps were sending. The tunnel looks stuck.")
                     break
                 }

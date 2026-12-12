@@ -350,3 +350,25 @@ Change: CI DNSTT_POLL_LIMIT 16 -> 32 (libdnstt.so only; the step still falls bac
 NOT explained: during the collapse the busy tunnel moved ~1.5 Mbps of DNS answer bytes while the app saw ~0.01 Mbps down (answer bytes include the echoed query name, so they are not goodput;
 retransmits or an upload of ~1 Mbps through that tunnel are possible). Port changes (13 in a row) and one boost reconnect did not bring the speed back (one recovery in ~20 collapses,
 at the moment all tunnels were busy). Unverified: that 32 helps, that it does not trigger resolver rate limiting.
+
+--- v1.7.14 (NOT yet built or tested on a phone; the Java relay IS compiled and tested here, the Kotlin edits are NOT compiled) ---
+Study of v1.7.13 source + the v1.7.12/13 per-tunnel logs. Goal: higher speed per tunnel and speed that does not silently die.
+1. UdpRelay.Resolver.weight(): was ok^3 / (1 + rtt/1500) = almost flat (a 60 ms and a 250 ms resolver got nearly the same share).
+   One DNSTT session sends its next query when an answer comes back, so queries/s of a tunnel = (queries in flight) / (average delay
+   of the resolvers it uses): slow resolvers set the pace. New: ok^3 * 250 / (rtt + 40), i.e. about 1/delay.
+   Closed-loop model (tools/relay-test/sim_weights.py, N in flight = 16 and 32, with and without a per-resolver rate limit):
+   current ~100-130 q/s, 1/delay ~135-157 q/s (+30..40%), 1/delay^2 ~185 q/s but 70-90 q/s when the fast resolver rate-limits,
+   1/delay^3 collapses to 40-70 q/s under a limit. So 1/delay was chosen. The model is a simplification (it ignores KCP, reordering,
+   resolver-side limits shared by all tunnels): treat +30% as an upper-ish guess, not a promise.
+   Probe floor 0.01 -> 0.05, probe cap 0.10 -> 0.30 (same relative share as before on the new scale); after a pause the stale delay is
+   forgotten (min 200 ms) so a recovered resolver ramps up as fast as before. RelayTest: 12/12 in 4 of 4 runs after the fix
+   (the first version of this change failed "C gets traffic again" in 3 of 8 runs; the ORIGINAL v1.7.13 also showed one failing check in 2 of 4 runs, timing-based).
+   RebindTest and PaceTest pass.
+2. TunnelVpnService.startStats(): the 60 s "tunnel looks stuck" test used hev tx/rx the wrong way round (hev tx = what apps downloaded, see the
+   v1.7.3 swap), so "upload grew" counted as "something came back" and a real stall (apps send, nothing comes back) was never detected.
+   Now: download counter grows = alive; upload grows >= 4096 bytes for 60 s with ZERO download bytes = stuck -> handleTunnelLost (auto reconnect, max 5).
+   Risk: it can now really trigger. It needs 60 s of exactly zero downloaded bytes, so a slow collapse (0.01-0.05 Mbps) does not trigger it.
+3. Socks5Server (SSH + SlowDNS only): relay buffers 8 KB -> 16 KB.
+4. NOT changed on purpose: DNSTT_POLL_LIMIT stays 32 (v1.7.13 is still untested; raise only after its log is read), port-change/boost logic, tunnel count.
+Unverified: Kotlin compile (stats edit is a plain rename); real speed effect of the weight change; that the hev tx = download mapping is right on your phone
+(check once: download a big file, "Download" on Home must grow).

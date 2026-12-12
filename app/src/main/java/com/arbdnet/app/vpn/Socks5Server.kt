@@ -119,7 +119,7 @@ class Socks5Server(
     ) {
         val up = thread(isDaemon = true, name = "socks-up") {
             try {
-                val buf = ByteArray(8192)
+                val buf = ByteArray(16384)
                 while (true) {
                     val n = clientIn.read(buf)
                     if (n < 0) break
@@ -133,7 +133,7 @@ class Socks5Server(
             }
         }
         try {
-            val buf = ByteArray(8192)
+            val buf = ByteArray(16384)
             val clientOut = client.getOutputStream()
             while (true) {
                 val n = remoteIn.read(buf)

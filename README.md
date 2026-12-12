@@ -1,4 +1,4 @@
-# ARBDNEt VPN v1.7.13 - Android Studio project
+# ARBDNEt VPN v1.7.14 - Android Studio project
 
 Android VPN client with two engines, chosen by the selected server's type:
 
@@ -30,3 +30,5 @@ See `BUILD_STATUS.txt` for per-version notes and what is still untested.
 - v1.7.12: the "Speed last" log line now ends with "per tunnel t0=<queries/s>q/<answer kbit/s>kb ..." (resolver relay on), to see which DNSTT tunnel carries the traffic and whether one is stuck while the others work.
 
 - v1.7.13: CI builds dnstt with pollLimit 32 (was 16). Set DNSTT_POLL_LIMIT back to "16" in .github/workflows/build.yml for stock.
+
+- v1.7.14: relay picks faster resolvers more often (weight ~ 1/delay instead of ~flat), stuck-tunnel detector fixed (it had upload/download swapped), SSH relay buffers 16 KB. See BUILD_STATUS.txt.

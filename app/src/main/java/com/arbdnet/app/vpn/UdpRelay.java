@@ -76,7 +76,10 @@ public final class UdpRelay {
             // after this answer; they must not count against the resolver again.
             if (was || t - lastAnswer > LOSS_MS) ignoreLossBefore = t;
             okRate += (1.0 - okRate) * 0.10;
-            if (was) okRate = Math.max(okRate, 0.6); // it just proved it works: give it a real share quickly
+            if (was) {
+                okRate = Math.max(okRate, 0.6); // it just proved it works: give it a real share quickly
+                rttMs = Math.min(rttMs, 200);   // v1.7.14: delay now counts 1/delay; forget the stale delay from before the outage
+            }
             rttMs += (rtt - rttMs) * 0.15;
             consecLost = 0;
             lastAnswer = t;
@@ -109,9 +112,15 @@ public final class UdpRelay {
         synchronized double weight(long t) {
             if (down && t < downUntil) return 0.0;
             double ok = Math.max(okRate, 0.02);
-            double w = ok * ok * ok / (1.0 + rttMs / 1500.0);
-            if (down) w = Math.min(w, 0.10); // pause is over: send a small share until it answers
-            return Math.max(w, 0.01);
+            // v1.7.14: weight ~ 1 / delay. One DNSTT session sends its next query when an answer arrives, so its
+            // query rate is (queries in flight) / (average delay of the resolvers it uses). The old divisor
+            // (1 + rtt/1500) made a 60 ms resolver and a 250 ms one almost equal, so the slow ones set the pace.
+            // A closed-loop model (see tools/relay-test/README.txt) gives about +30..60% queries/s per tunnel with
+            // 1/delay and still stays safe when a fast resolver rate-limits (ok^3 pulls its share down).
+            // Stronger skew (1/delay^2 or ^3) was faster without limits but collapsed when one resolver limited.
+            double w = ok * ok * ok * 250.0 / (Math.max(rttMs, 20.0) + 40.0); // 250: a 210 ms resolver weighs about 1, like before, so the pause/probe caps below keep their meaning
+            if (down) w = Math.min(w, 0.30); // pause is over: send a small share until it answers (v1.7.14: x3 with the new weight scale)
+            return Math.max(w, 0.05);          // probe floor (was 0.01 on the old scale): a dead resolver must still get a trickle so it can come back
         }
 
         synchronized long pausedForMs(long t) { return down && t < downUntil ? downUntil - t : 0; }
