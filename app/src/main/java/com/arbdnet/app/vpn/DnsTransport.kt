@@ -11,7 +11,11 @@ object DnsTransport {
     const val DOH = "doh"
 
     private val DOT_ENDPOINTS = listOf("8.8.8.8:853", "8.8.4.4:853", "1.1.1.1:853", "1.0.0.1:853")
-    private val DOH_ENDPOINTS = listOf("https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query")
+    // IP addresses, not host names: the dnstt binary has no working system resolver on Android (it asks [::1]:53 and
+    // gets "connection refused", seen in the v1.8.0 field log). The certificates of Google and Cloudflare contain these IPs.
+    private val DOH_ENDPOINTS = listOf(
+        "https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query", "https://8.8.4.4/dns-query", "https://1.0.0.1/dns-query"
+    )
 
     /** Fixed public endpoints for DoT/DoH; empty for UDP (the profile's resolver list is used). */
     fun endpoints(t: String): List<String> = when (t) {

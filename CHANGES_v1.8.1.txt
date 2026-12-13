@@ -1,0 +1,9 @@
+ARBDNET v1.8.1 - changes (NOT compiled or tested on a phone: build with the GitHub workflow and test)
+
+0. v1.8.1 fix: DoH used host names (dns.google) -> "lookup ... [::1]:53 connection refused"; now IP URLs (https://8.8.8.8/dns-query).
+1. DNS transport selector (Settings): UDP (old behaviour, default) / DoT / DoH.
+   DoT/DoH = dnstt -dot 8.8.8.8:853 ... / -doh https://dns.google/dns-query ..., one TCP/TLS connection per tunnel,
+   no resolver relay, max 4 tunnels. Files: vpn/DnsTransport.kt (new), V2RayEngine.kt, DnsttSshEngine.kt, SettingsStore.kt, MainActivity.kt.
+2. hev-socks5-tunnel config: tcp-buffer-size 131072 (default 65536), task-stack-size >= 20480+buffer,
+   udp-copy-buffer-nums 16, tcp idle timeout 180 s, udp idle timeout 30 s. File: vpn/Tun2Socks.kt.
+Test plan: same place, screen on, same 50 MB file, 3 runs each: UDP vs DoT vs DoH. Keep whichever has the best median.
