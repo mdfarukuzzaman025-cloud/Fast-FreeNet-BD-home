@@ -41,6 +41,7 @@ import com.arbdnet.app.data.SettingsStore
 import com.arbdnet.app.data.TunnelConfig
 import com.arbdnet.app.data.vpnJantitIndia10Template
 import com.arbdnet.app.vpn.CrashReporter
+import com.arbdnet.app.vpn.DnsTransport
 import com.arbdnet.app.vpn.LatencyTest
 import com.arbdnet.app.vpn.TrafficCounter
 import com.arbdnet.app.vpn.TunnelVpnService
@@ -478,6 +479,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
     var keep by remember { mutableStateOf(settings.keepAliveSec) }
     var awake by remember { mutableStateOf(settings.keepAwake) }
     var relay by remember { mutableStateOf(settings.resolverRelay) }
+    var transport by remember { mutableStateOf(settings.dnsTransport) }
     var opDns by remember { mutableStateOf(settings.useOperatorDns) }
     var rotC by remember { mutableStateOf(settings.rotateOnCollapse) }
     var cap by remember { mutableStateOf(settings.queryCap) }
@@ -523,6 +525,16 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 Text(
                     "Holds the CPU awake while connected. Faster in your pocket, but uses more battery. " +
                         "The VPN also runs as a foreground service, so its notification stays while connected.",
+                    color = Muted, fontSize = 12.sp
+                )
+                OutlinedButton(onClick = {
+                    transport = DnsTransport.next(transport)
+                    settings.dnsTransport = transport
+                }) { Text("DNS transport: ${DnsTransport.label(transport)} (tap to change)") }
+                Text(
+                    "UDP is the old way (uses your resolver list and the resolver relay). DoT and DoH carry the DNS queries inside one " +
+                        "TLS/HTTPS connection per tunnel to Google / Cloudflare, so UDP throttling or UDP loss on your network does not " +
+                        "hit them. They ignore the resolver list and the relay. Try DoT first, then DoH. Applies from the next connect.",
                     color = Muted, fontSize = 12.sp
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

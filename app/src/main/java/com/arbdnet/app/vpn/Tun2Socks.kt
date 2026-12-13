@@ -23,6 +23,8 @@ object Tun2Socks {
 
     /** DNS address the VPN advertises; hev answers it itself (mapdns). */
     const val MAPDNS_ADDRESS = "198.18.0.2"
+    private const val TCP_BUFFER = 131072
+    private const val TASK_STACK = 20480 + TCP_BUFFER
 
     fun start(cacheDir: File, tunFd: Int, socksHost: String, socksPort: Int, mtu: Int, taskStack: Int = 0): Int {
         return try {
@@ -41,7 +43,13 @@ object Tun2Socks {
                 "  netmask: 255.192.0.0\n" +
                 "  cache-size: 10000\n" +
                 "misc:\n" +
-                (if (taskStack > 0) "  task-stack-size: $taskStack\n" else "") +
+                // v1.8.0: bigger TCP buffer (hev default 64 KB) = more data in flight per connection over a high-latency
+                // DNS tunnel. hev needs task-stack >= 20480 + tcp-buffer-size. Shorter idle timeouts free dead sessions sooner.
+                "  task-stack-size: ${maxOf(taskStack, TASK_STACK)}\n" +
+                "  tcp-buffer-size: $TCP_BUFFER\n" +
+                "  udp-copy-buffer-nums: 16\n" +
+                "  tcp-read-write-timeout: 180000\n" +
+                "  udp-read-write-timeout: 30000\n" +
                 "  log-level: warn\n"
             )
             if (TProxyService.TProxyStartService(cfg.absolutePath, tunFd)) 0 else -3

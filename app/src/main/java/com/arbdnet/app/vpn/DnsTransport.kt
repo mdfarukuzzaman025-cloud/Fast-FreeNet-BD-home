@@ -1,0 +1,37 @@
+package com.arbdnet.app.vpn
+
+/**
+ * How dnstt-client reaches the resolver (v1.8.0): plain UDP/53 (default, as before), DNS-over-TLS (853) or
+ * DNS-over-HTTPS. DoT/DoH are TCP-based, so they are not hit by per-flow UDP throttling or random UDP loss.
+ * With DoT/DoH there is no resolver relay (it is UDP only): every tunnel keeps one connection to one public resolver.
+ */
+object DnsTransport {
+    const val UDP = "udp"
+    const val DOT = "dot"
+    const val DOH = "doh"
+
+    private val DOT_ENDPOINTS = listOf("8.8.8.8:853", "8.8.4.4:853", "1.1.1.1:853", "1.0.0.1:853")
+    private val DOH_ENDPOINTS = listOf("https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query")
+
+    /** Fixed public endpoints for DoT/DoH; empty for UDP (the profile's resolver list is used). */
+    fun endpoints(t: String): List<String> = when (t) {
+        DOT -> DOT_ENDPOINTS
+        DOH -> DOH_ENDPOINTS
+        else -> emptyList()
+    }
+
+    /** dnstt-client flag + address for one resolver string. */
+    fun args(resolver: String): List<String> = when {
+        resolver.startsWith("https://") -> listOf("-doh", resolver)
+        resolver.endsWith(":853") -> listOf("-dot", resolver)
+        else -> listOf("-udp", resolver)
+    }
+
+    fun label(t: String): String = when (t) {
+        DOT -> "DoT (TLS, port 853)"
+        DOH -> "DoH (HTTPS)"
+        else -> "UDP (port 53)"
+    }
+
+    fun next(t: String): String = when (t) { UDP -> DOT; DOT -> DOH; else -> UDP }
+}

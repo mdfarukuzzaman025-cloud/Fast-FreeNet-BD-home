@@ -99,6 +99,11 @@ class SettingsStore(context: Context) {
         get() = p.getInt("query_cap", 0)
         set(v) { p.edit().putInt("query_cap", v).apply() }
 
+    /** DNS transport for SlowDNS (v1.8.0): "udp" (default), "dot" or "doh". See DnsTransport. */
+    var dnsTransport: String
+        get() = p.getString("dns_transport", "udp") ?: "udp"
+        set(v) { p.edit().putString("dns_transport", v).apply() }
+
     var connectTimeoutSec: Int
         get() = p.getInt("connect_timeout", 60)
         set(v) { p.edit().putInt("connect_timeout", v).apply() }

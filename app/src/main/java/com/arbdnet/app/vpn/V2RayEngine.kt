@@ -36,6 +36,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         const val MAX_TUNNELS = 16
         /** Most tunnels used when the resolver relay is on. */
         const val RELAY_MAX_TUNNELS = 6
+        const val TCP_MAX_TUNNELS = 4
         // A tunnel is "stuck" when dnstt reports STUCK_HITS failed stream openings within STUCK_WINDOW_MS.
         private const val STUCK_HITS = 3
         private const val STUCK_WINDOW_MS = 90_000L
@@ -291,10 +292,15 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val key = cfg.dnsPublicKey.filter { !it.isWhitespace() }
         val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
         val settings0 = SettingsStore(context)
-        UdpRelay.maxQps = if (settings0.resolverRelay) settings0.queryCap else 0
-        var all = cfg.resolverList()
+        // v1.8.0: DoT/DoH = fixed public endpoints, TCP based, no UDP relay (one connection per tunnel).
+        val tcpEndpoints = DnsTransport.endpoints(settings0.dnsTransport)
+        val tcpMode = tcpEndpoints.isNotEmpty()
+        val useRelay = settings0.resolverRelay && !tcpMode
+        UdpRelay.maxQps = if (useRelay) settings0.queryCap else 0
+        var all = if (tcpMode) tcpEndpoints else cfg.resolverList()
+        if (tcpMode) log("DNS transport: ${DnsTransport.label(settings0.dnsTransport)} (${tcpEndpoints.size} public resolvers, no resolver relay).")
         // Operator DNS (Robi / Airtel ...): added to the list for this connection only (the profile is not changed).
-        if (settings0.resolverRelay && settings0.useOperatorDns) {
+        if (useRelay && settings0.useOperatorDns) {
             val (merged, added) = ResolverScanner.withOperatorDns(context, all)
             if (added.isNotEmpty()) {
                 all = merged
@@ -304,7 +310,11 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         // With the relay every tunnel already uses ALL resolvers, so many tunnels only add radio wake-ups
         // (battery) and queries per resolver (rate limits). More than RELAY_MAX_TUNNELS does not help.
         var n = cfg.dnsTunnels.coerceIn(1, MAX_TUNNELS)
-        if (settings0.resolverRelay && all.size >= 2 && n > RELAY_MAX_TUNNELS) {
+        if (tcpMode && n > TCP_MAX_TUNNELS) {
+            log("Using $TCP_MAX_TUNNELS tunnels instead of $n: each DoT/DoH tunnel is one long TLS connection.")
+            n = TCP_MAX_TUNNELS
+        }
+        if (useRelay && all.size >= 2 && n > RELAY_MAX_TUNNELS) {
             log("Using $RELAY_MAX_TUNNELS tunnels instead of $n: with the resolver relay more tunnels only cost battery.")
             n = RELAY_MAX_TUNNELS
         }
@@ -327,7 +337,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
             }
         }
         // 2) leave out resolvers that do not answer now; fastest first
-        if (usable.size > 1) {
+        if (!tcpMode && usable.size > 1) {
             val res = ResolverScanner.check(domain, usable)
             val answered = res.filter { it.ok >= 1 }
             if (answered.isEmpty()) {
@@ -343,7 +353,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         // usable resolvers (stock dnstt, any server). One session then uses every resolver at once, and a slow or
         // dead resolver is dropped inside the relay within seconds, with no tunnel restart.
         var relayOn = false
-        if (SettingsStore(context).resolverRelay && usable.size >= 2) {
+        if (useRelay && usable.size >= 2) {
             val rs = UdpRelay.parse(usable)
             if (rs.size >= 2) {
                 try {
@@ -490,7 +500,8 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
     ) {
         try {
             val pb = ProcessBuilder(
-                bin.absolutePath, "-udp", resolver, "-pubkey", key, domain, "127.0.0.1:${DNSTT_BASE_PORT + i}"
+                listOf(bin.absolutePath) + DnsTransport.args(resolver) +
+                    listOf("-pubkey", key, domain, "127.0.0.1:${DNSTT_BASE_PORT + i}")
             ).redirectErrorStream(true)
             // Many tunnels: one Go thread each is enough and keeps CPU and battery use down.
             pb.environment()["GOMAXPROCS"] = if (total > 2) "1" else "2"
