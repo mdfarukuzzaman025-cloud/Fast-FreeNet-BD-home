@@ -403,6 +403,19 @@ SecureProfileStore.kt) -- all already had it, either via explicit import or by b
 This was a build-breaking error (compileDebugKotlin fails => no APK at all, not a runtime bug), so this is
 the one change in this version. Nothing from v1.9.2 (the resolver-scanner QTYPE fix) is touched.
 
+--- v1.9.4 (NOT yet built or tested on a phone) ---
+Fix: v1.9.3 still failed to build. compileDebugKotlin: "No value passed for parameter 'log'" at
+V2RayEngine.kt:428. Cause: launchTunnel() has TWO call sites in V2RayEngine.kt -- the initial start at
+line 391 (fixed back in v1.9.1) and a SECOND one inside the tunnel-restart watchdog thread (line 428,
+fires when a running tunnel dies and needs restarting on the same port/resolver). v1.9.1 only updated the
+first call site with the new recordType argument and missed this second one, so it was still calling the
+old 9-argument form against the new 10-parameter signature -- every later argument silently shifted by one
+position, which is why the error pointed at 'log' (the last parameter) rather than at 'recordType' itself.
+Fixed: watchdog call site now also passes cfg.dnsRecordType. Re-checked the whole file (and
+TunnelConfig(...) construction sites project-wide) for any other place a changed function/constructor
+might have a second, missed call site -- found none. Also worth noting for next time: grep every call
+site of a function before changing its signature, not just the first one found.
+
 --- v1.7.13 (NOT yet built or tested on a phone) ---
 From the v1.7.12 per-tunnel log (09:20-09:41): in a collapse usually ONE tunnel is busy, pegged at ~235-270 queries/s (~16 in flight / ~65 ms), the other five idle (2-10 q/s);
 the busy tunnel changes every 1-2 minutes. When all six tunnels were busy (09:24) the app got 13.4 Mbps. So one connection is limited by the per-tunnel query ceiling,

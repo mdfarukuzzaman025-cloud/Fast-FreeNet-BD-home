@@ -425,7 +425,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
                         val r = resolverOf(i)
                         restarts.incrementAndGet()
                         log("Tunnel #$i is restarting on 127.0.0.1:${DNSTT_BASE_PORT + i} via ${r.removeSuffix(":53")}")
-                        launchTunnel(bin, i, n, r, key, domain, limiter, CountDownLatch(1), log)
+                        launchTunnel(bin, i, n, r, key, domain, cfg.dnsRecordType, limiter, CountDownLatch(1), log)
                     }
                 }
             }
