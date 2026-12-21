@@ -640,7 +640,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                                     // With the relay every resolver is used by every tunnel, so fill up to 8 good ones.
                                     val wanted = if (relayOn) 8 else if (isSsh) 1 else (tunnels.trim().toIntOrNull() ?: 1).coerceIn(1, 12)
                                     scanScope.launch {
-                                        val res = ResolverScanner.scan(scanCtx, dom, mine)
+                                        val res = ResolverScanner.scan(scanCtx, dom, mine, recordType)
                                         val good = res.filter { it.isGood }
                                         if (good.isEmpty()) {
                                             scanInfo = "No resolver answered for $dom. Check the NS domain and your internet connection."

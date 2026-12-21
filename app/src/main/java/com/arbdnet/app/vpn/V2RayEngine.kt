@@ -2,6 +2,7 @@ package com.arbdnet.app.vpn
 
 import android.content.Context
 import android.os.SystemClock
+import com.arbdnet.app.data.DnsRecordType
 import com.arbdnet.app.data.SettingsStore
 import com.arbdnet.app.data.TunnelConfig
 import kotlinx.coroutines.Dispatchers
@@ -338,7 +339,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         }
         // 2) leave out resolvers that do not answer now; fastest first
         if (!tcpMode && usable.size > 1) {
-            val res = ResolverScanner.check(domain, usable)
+            val res = ResolverScanner.check(domain, usable, cfg.dnsRecordType)
             val answered = res.filter { it.ok >= 1 }
             if (answered.isEmpty()) {
                 log("Resolver check got no answers (no internet?); using the list as it is.")

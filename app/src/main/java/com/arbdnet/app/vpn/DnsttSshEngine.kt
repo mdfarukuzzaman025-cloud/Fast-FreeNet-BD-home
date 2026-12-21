@@ -95,7 +95,7 @@ class DnsttSshEngine(private val context: Context) : TunnelEngine {
         if (useRelay && listed.size >= 2) {
             try {
                 var usable = listed
-                val res = ResolverScanner.check(domain, listed)
+                val res = ResolverScanner.check(domain, listed, cfg.dnsRecordType)
                 val answered = res.filter { it.ok >= 1 }
                 if (answered.isNotEmpty()) {
                     val silent = res.filter { it.ok == 0 }

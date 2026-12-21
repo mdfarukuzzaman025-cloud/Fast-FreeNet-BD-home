@@ -375,6 +375,34 @@ named -domain/-listen args as DnsttSshEngine.kt. The record type picker in Serve
 for V2Ray+SlowDNS profiles (previously nested inside "if (isSsh)" only). NOT tested on a phone: same caveats
 as v1.9.0, now covering the V2Ray+SlowDNS path too.
 
+--- v1.9.2 (NOT yet built or tested on a phone) ---
+Fix: ResolverScanner.kt always sent a hardcoded TXT (qtype 16) probe query, regardless of the profile's
+DnsRecordType. For an AUTOMATIC/TXT profile (stock dnstt-compat) that is correct. But for a profile set to
+a non-AUTOMATIC/TXT type against a real vaydns-server, the server answers queries of THAT type for the
+tunnel domain, not TXT -- so "Scan & pick best resolvers" and the pre-connect resolver check were sending
+the wrong question and getting no answer back from any resolver, i.e. an empty/failed scan, even on a
+correctly configured vaydns-server. This is almost certainly what was reported as "scan returns nothing".
+Fixed: ResolverScanner.scan()/.check()/probe() now take the profile's DnsRecordType and build the query
+with the matching QTYPE (TXT=16, CNAME=5, A=1, AAAA=28, MX=15, NS=2, SRV=33, CAA=257); NULL still probes
+with TXT since many resolvers filter/mishandle NULL queries outright, so a NULL-record profile would fail
+the scan step even on a correctly configured server for an unrelated reason. Updated call sites: ServerManager.kt's
+scan button, DnsttSshEngine.kt's pre-connect resolver check, V2RayEngine.kt's pre-connect resolver check.
+NOT tested against a real vaydns-server on any non-TXT record type -- please confirm a scan now returns
+results for whichever record type you actually use, and report back if NULL specifically still fails (if so,
+the NULL-via-TXT workaround above is wrong for your server and needs removing instead).
+
+--- v1.9.3 (NOT yet built or tested on a phone) ---
+Fix: v1.9.1 broke the GitHub Actions build. compileDebugKotlin failed with "Unresolved reference
+'needsVayDnsServer'" and "Unresolved reference 'flagValue'" at V2RayEngine.kt:504/507. Cause: launchTunnel()
+in V2RayEngine.kt was given an explicit `recordType: DnsRecordType` parameter in v1.9.1, but the file never
+imported com.arbdnet.app.data.DnsRecordType (DnsttSshEngine.kt didn't need the import because it only ever
+uses the inferred type `val recType = cfg.dnsRecordType`, never spelling out the class name in source, so
+this was missed there). Fixed: added `import com.arbdnet.app.data.DnsRecordType` to V2RayEngine.kt. Checked
+every other file referencing DnsRecordType (ResolverScanner.kt, ServerManager.kt, TunnelConfig.kt,
+SecureProfileStore.kt) -- all already had it, either via explicit import or by being in the same package.
+This was a build-breaking error (compileDebugKotlin fails => no APK at all, not a runtime bug), so this is
+the one change in this version. Nothing from v1.9.2 (the resolver-scanner QTYPE fix) is touched.
+
 --- v1.7.13 (NOT yet built or tested on a phone) ---
 From the v1.7.12 per-tunnel log (09:20-09:41): in a collapse usually ONE tunnel is busy, pegged at ~235-270 queries/s (~16 in flight / ~65 ms), the other five idle (2-10 q/s);
 the busy tunnel changes every 1-2 minutes. When all six tunnels were busy (09:24) the app got 13.4 Mbps. So one connection is limited by the per-tunnel query ceiling,

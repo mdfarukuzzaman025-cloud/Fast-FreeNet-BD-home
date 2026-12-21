@@ -17,6 +17,7 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.security.SecureRandom
+import com.arbdnet.app.data.DnsRecordType
 
 /**
  * Measures which DNS resolvers work well for a DNSTT tunnel domain.
@@ -71,14 +72,23 @@ object ResolverScanner {
 
     private fun norm(r: String) = r.trim().removeSuffix(":53")
 
-    suspend fun scan(ctx: Context, domain: String, mine: List<String>): List<Result> = withContext(Dispatchers.IO) {
+    /**
+     * [recordType]: the profile's DNS record type. AUTOMATIC/TXT (and NULL, which stock dnstt-compat
+     * answers over a TXT-shaped wire query too) probe with a TXT question, since that is what a stock
+     * dnstt-server or a -dnstt-compat vaydns-server actually answers. Any other type probes with THAT
+     * type's own DNS question (e.g. an A query for A-type profiles) because a vaydns-server configured
+     * for, say, -record-type a will not necessarily answer a TXT question for the same name.
+     */
+    suspend fun scan(
+        ctx: Context, domain: String, mine: List<String>, recordType: DnsRecordType = DnsRecordType.AUTOMATIC
+    ): List<Result> = withContext(Dispatchers.IO) {
         val cands = LinkedHashMap<String, String>() // resolver -> where it came from
         mine.map { norm(it) }.filter { it.isNotEmpty() }.forEach { cands.putIfAbsent(it, "yours") }
         phoneDns(ctx).forEach { cands.putIfAbsent(it, "phone") }
         PUBLIC.forEach { cands.putIfAbsent(it, "public") }
         val sem = Semaphore(PARALLEL)
         val results = coroutineScope {
-            cands.map { (r, src) -> async { sem.withPermit { probe(r, src, domain.trim().trim('.')) } } }.awaitAll()
+            cands.map { (r, src) -> async { sem.withPermit { probe(r, src, domain.trim().trim('.'), recordType = recordType) } } }.awaitAll()
         }
         results.sortedWith(compareByDescending<Result> { it.isGood }.thenByDescending { it.ok }.thenBy { it.medianMs })
     }
@@ -87,19 +97,34 @@ object ResolverScanner {
      * Quick check used when connecting: 2 queries per resolver, in parallel, at most about 3 seconds.
      * The resolver strings are returned exactly as given; the fastest answering ones come first.
      */
-    suspend fun check(domain: String, resolvers: List<String>): List<Result> = withContext(Dispatchers.IO) {
+    suspend fun check(
+        domain: String, resolvers: List<String>, recordType: DnsRecordType = DnsRecordType.AUTOMATIC
+    ): List<Result> = withContext(Dispatchers.IO) {
         val dom = domain.trim().trim('.')
         coroutineScope {
-            resolvers.map { r -> async { probe(r, "", dom, queries = 2, timeoutMs = 1500) } }.awaitAll()
+            resolvers.map { r -> async { probe(r, "", dom, queries = 2, timeoutMs = 1500, recordType = recordType) } }.awaitAll()
         }.sortedWith(compareByDescending<Result> { it.ok >= 1 }.thenBy { it.medianMs })
+    }
+
+    /** DNS QTYPE code for the probe query. AUTOMATIC/TXT (compat mode's actual wire type) -> TXT; otherwise the type itself. */
+    private fun qtypeFor(recordType: DnsRecordType): Int = when (recordType) {
+        DnsRecordType.AUTOMATIC, DnsRecordType.TXT, DnsRecordType.NULL -> 16 // TXT; NULL records are rare/filtered by many resolvers, probe with TXT instead
+        DnsRecordType.CNAME -> 5
+        DnsRecordType.A -> 1
+        DnsRecordType.AAAA -> 28
+        DnsRecordType.MX -> 15
+        DnsRecordType.NS -> 2
+        DnsRecordType.SRV -> 33
+        DnsRecordType.CAA -> 257
     }
 
     private fun probe(
         resolver: String, source: String, domain: String,
-        queries: Int = QUERIES, timeoutMs: Int = TIMEOUT_MS
+        queries: Int = QUERIES, timeoutMs: Int = TIMEOUT_MS, recordType: DnsRecordType = DnsRecordType.AUTOMATIC
     ): Result {
         val host = resolver.substringBefore(":")
         val port = if (resolver.contains(":")) resolver.substringAfter(":").toIntOrNull() ?: 53 else 53
+        val qtype = qtypeFor(recordType)
         val times = ArrayList<Long>()
         try {
             val addr = InetAddress.getByName(host)
@@ -110,7 +135,7 @@ object ResolverScanner {
                 for (i in 0 until queries) {
                     val id = rnd.nextInt(65536)
                     val name = randomLabel() + "." + domain
-                    val q = buildQuery(id, name)
+                    val q = buildQuery(id, name, qtype)
                     try {
                         val t0 = SystemClock.elapsedRealtime()
                         s.send(DatagramPacket(q, q.size))
@@ -139,8 +164,8 @@ object ResolverScanner {
         return buildString { repeat(10) { append(chars[rnd.nextInt(chars.length)]) } }
     }
 
-    /** DNS query: one TXT question for [name], with an EDNS0 option like DNSTT clients send. */
-    private fun buildQuery(id: Int, name: String): ByteArray {
+    /** DNS query: one [qtype] question for [name], with an EDNS0 option like DNSTT/VayDNS clients send. */
+    private fun buildQuery(id: Int, name: String, qtype: Int): ByteArray {
         val out = ByteArrayOutputStream()
         fun w16(v: Int) { out.write((v shr 8) and 0xFF); out.write(v and 0xFF) }
         w16(id); w16(0x0100); w16(1); w16(0); w16(0); w16(1)
@@ -149,7 +174,7 @@ object ResolverScanner {
             val b = label.toByteArray(Charsets.US_ASCII)
             out.write(b.size); out.write(b)
         }
-        out.write(0); w16(16); w16(1)           // end of name, type TXT, class IN
+        out.write(0); w16(qtype); w16(1)        // end of name, requested type, class IN
         out.write(0); w16(41); w16(4096)        // OPT record, UDP payload size 4096
         w16(0); w16(0); w16(0)                  // extended rcode/flags (TTL) and empty RDATA
         return out.toByteArray()
