@@ -364,6 +364,17 @@ carry traffic end to end — the VayDNS README documents this interop but it has
 app's own SSH + SOCKS5 path; (3) any non-AUTOMATIC record type against a real vaydns-server (no such server
 was available to test against). Test before relying on this for real traffic.
 
+--- v1.9.1 (NOT yet built or tested on a phone) ---
+Fix: v1.9.0 only updated the SSH+SlowDNS path (DnsttSshEngine.kt) for the VayDNS flag change (named
+-domain/-listen instead of positional args) and only showed the "DNS record type" picker for SSH profiles.
+V2Ray+SlowDNS (V2RayEngine.kt's launchTunnel, used for "SlowDNS + VLESS/VMess") still launched libdnstt.so
+with the OLD positional dnstt-client args -- after the v1.9.0 binary swap to VayDNS this would have made
+every V2Ray+SlowDNS profile fail to start (VayDNS does not accept positional domain/listen args). Fixed:
+launchTunnel() now takes the profile's DnsRecordType and builds the same -dnstt-compat / -record-type +
+named -domain/-listen args as DnsttSshEngine.kt. The record type picker in ServerManager.kt now also shows
+for V2Ray+SlowDNS profiles (previously nested inside "if (isSsh)" only). NOT tested on a phone: same caveats
+as v1.9.0, now covering the V2Ray+SlowDNS path too.
+
 --- v1.7.13 (NOT yet built or tested on a phone) ---
 From the v1.7.12 per-tunnel log (09:20-09:41): in a collapse usually ONE tunnel is busy, pegged at ~235-270 queries/s (~16 in flight / ~65 ms), the other five idle (2-10 q/s);
 the busy tunnel changes every 1-2 minutes. When all six tunnels were busy (09:24) the app got 13.4 Mbps. So one connection is limited by the per-tunnel query ceiling,

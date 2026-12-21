@@ -500,8 +500,10 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
             v2Mux = v2Mux,
             dnsResolvers = extraResolvers.trim(),
             dnsTunnels = tunnels.trim().toIntOrNull() ?: 0,
-            // Record type only means anything for the DNSTT wire protocol (not Standard SlowDNS).
-            dnsRecordType = if (isSsh && protocol == SlowDnsProtocol.DNSTT) recordType else DnsRecordType.AUTOMATIC,
+            // Record type means something for the DNSTT wire protocol: SSH+SlowDNS(DNSTT) and
+            // V2Ray+SlowDNS both run libdnstt.so underneath (see DnsttSshEngine.kt / V2RayEngine.kt).
+            // Standard SlowDNS is a different protocol, so it stays AUTOMATIC (ignored either way).
+            dnsRecordType = if (viaDns && (protocol == SlowDnsProtocol.DNSTT || !isSsh)) recordType else DnsRecordType.AUTOMATIC,
             draft = draft
         )
     }
@@ -579,29 +581,32 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                                     fontSize = 12.sp, color = MaterialTheme.colorScheme.error
                                 )
                             }
-                            if (protocol == SlowDnsProtocol.DNSTT) {
-                                Text("DNS record type", fontSize = 12.sp, color = Color(0xFF596273))
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    DnsRecordType.values().forEach { t ->
-                                        Chip(t.name, recordType == t) { recordType = t }
-                                    }
+                        }
+                        // Record type applies to the DNSTT wire protocol: SSH+SlowDNS(DNSTT) and every
+                        // V2Ray+SlowDNS profile (V2Ray-via-DNS always runs libdnstt.so underneath; there is
+                        // no separate "Standard SlowDNS" choice for it). Not shown for SSH+Standard SlowDNS.
+                        if (!isSsh || protocol == SlowDnsProtocol.DNSTT) {
+                            Text("DNS record type", fontSize = 12.sp, color = Color(0xFF596273))
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                DnsRecordType.values().forEach { t ->
+                                    Chip(t.name, recordType == t) { recordType = t }
                                 }
-                                if (recordType.needsVayDnsServer()) {
-                                    Text(
-                                        "This needs the provider's server to run vaydns-server with -record-type ${recordType.flagValue()}. " +
-                                            "A stock dnstt-server only understands TXT and will not answer. Leave on AUTOMATIC unless " +
-                                            "the provider has told you to use a specific type.",
-                                        fontSize = 12.sp, color = MaterialTheme.colorScheme.error
-                                    )
-                                } else {
-                                    Text(
-                                        "AUTOMATIC uses the original dnstt wire format (TXT) and works with any stock dnstt-server.",
-                                        fontSize = 12.sp, color = Color(0xFF596273)
-                                    )
-                                }
+                            }
+                            if (recordType.needsVayDnsServer()) {
+                                Text(
+                                    "This needs the provider's server to run vaydns-server with -record-type ${recordType.flagValue()}. " +
+                                        "A stock dnstt-server only understands TXT and will not answer. Leave on AUTOMATIC unless " +
+                                        "the provider has told you to use a specific type.",
+                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.error
+                                )
+                            } else {
+                                Text(
+                                    "AUTOMATIC uses the original dnstt wire format (TXT) and works with any stock dnstt-server.",
+                                    fontSize = 12.sp, color = Color(0xFF596273)
+                                )
                             }
                         }
                         Field("SlowDNS NS Domain", ns) { ns = it }

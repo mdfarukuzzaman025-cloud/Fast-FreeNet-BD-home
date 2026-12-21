@@ -387,7 +387,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val latches = List(n) { CountDownLatch(1) }
         val resolverOf = { i: Int -> synchronized(poolLock) { tunnelResolver[i] } ?: usable[0] }
         for (i in 0 until n) {
-            launchTunnel(bin, i, n, resolverOf(i), key, domain, limiter, latches[i], log)
+            launchTunnel(bin, i, n, resolverOf(i), key, domain, cfg.dnsRecordType, limiter, latches[i], log)
         }
         // One shared deadline for the whole group, not 4 s per tunnel.
         val end = SystemClock.elapsedRealtime() + 4000
@@ -495,13 +495,17 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
     }
 
     private fun launchTunnel(
-        bin: File, i: Int, total: Int, resolver: String, key: String, domain: String,
+        bin: File, i: Int, total: Int, resolver: String, key: String, domain: String, recordType: DnsRecordType,
         limiter: LineLimiter, ready: CountDownLatch, log: (String) -> Unit
     ) {
         try {
+            // v1.9.0: libdnstt.so is VayDNS now (named flags, not positional; see DnsttSshEngine.kt for the
+            // same change and why). -dnstt-compat unless the profile asked for a specific record type.
+            val compat = !recordType.needsVayDnsServer()
             val pb = ProcessBuilder(
                 listOf(bin.absolutePath) + DnsTransport.args(resolver) +
-                    listOf("-pubkey", key, domain, "127.0.0.1:${DNSTT_BASE_PORT + i}")
+                    (if (compat) listOf("-dnstt-compat") else listOf("-record-type", recordType.flagValue())) +
+                    listOf("-pubkey", key, "-domain", domain, "-listen", "127.0.0.1:${DNSTT_BASE_PORT + i}")
             ).redirectErrorStream(true)
             // Many tunnels: one Go thread each is enough and keeps CPU and battery use down.
             pb.environment()["GOMAXPROCS"] = if (total > 2) "1" else "2"
