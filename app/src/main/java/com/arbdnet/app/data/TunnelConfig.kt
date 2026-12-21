@@ -14,6 +14,37 @@ enum class SlowDnsProtocol {
 /** Which engine runs this profile. */
 enum class ProfileKind { SLOWDNS_SSH, V2RAY }
 
+/**
+ * DNS record type used to carry downstream (server -> client) tunnel data.
+ * AUTOMATIC keeps the original dnstt wire format (TXT only, -dnstt-compat) so every
+ * existing profile and every stock dnstt-server keeps working with no changes.
+ * Any other value switches the client to native VayDNS mode (no -dnstt-compat) and
+ * REQUIRES the server to run vaydns-server with a matching -record-type: a stock
+ * dnstt-server only understands TXT and will not answer these.
+ */
+enum class DnsRecordType {
+    AUTOMATIC, TXT, NULL, CNAME, A, AAAA, MX, NS, SRV, CAA;
+
+    /** Flag value vaydns-client/-server expect; AUTOMATIC has no explicit flag (compat mode forces txt). */
+    fun flagValue(): String = name.lowercase()
+
+    /** True for the profiles that need a real VayDNS server (not just stock dnstt-server). */
+    fun needsVayDnsServer(): Boolean = this != AUTOMATIC && this != TXT
+
+    fun label(): String = when (this) {
+        AUTOMATIC -> "Automatic (TXT, works with any dnstt-server)"
+        TXT -> "TXT (explicit)"
+        NULL -> "NULL"
+        CNAME -> "CNAME"
+        A -> "A"
+        AAAA -> "AAAA"
+        MX -> "MX"
+        NS -> "NS"
+        SRV -> "SRV"
+        CAA -> "CAA"
+    }
+}
+
 enum class V2Protocol { VLESS, VMESS }
 
 enum class V2Network { TCP, WS }
@@ -64,7 +95,12 @@ data class TunnelConfig(
     /** Extra DNS resolvers for SlowDNS + V2Ray (one per line, or comma separated). The main resolver is always used too. */
     val dnsResolvers: String = "",
     /** How many parallel DNSTT tunnels to run (1..16, default 2). SlowDNS + V2Ray only. */
-    val dnsTunnels: Int = 2
+    val dnsTunnels: Int = 2,
+    /**
+     * DNS record type for the tunnel's downstream data. AUTOMATIC (default) = stock dnstt-compatible
+     * TXT; anything else needs a vaydns-server on the provider's side set to the same -record-type.
+     */
+    val dnsRecordType: DnsRecordType = DnsRecordType.AUTOMATIC
 ) {
     /** Main resolver plus the extra ones, de-duplicated, each as host:port (default port 53). */
     fun resolverList(): List<String> =
@@ -79,7 +115,8 @@ data class TunnelConfig(
             (if (v2ViaDns) "SlowDNS + ${v2Protocol.name}" else "Direct V2Ray • ${v2Protocol.name}") +
                 " • ${v2Network.name}" + if (v2Tls) " • TLS" else ""
         ProfileKind.SLOWDNS_SSH ->
-            if (protocol == SlowDnsProtocol.DNSTT) "SSH + SlowDNS (DNSTT)" else "SSH + SlowDNS (Standard)"
+            (if (protocol == SlowDnsProtocol.DNSTT) "SSH + SlowDNS (DNSTT)" else "SSH + SlowDNS (Standard)") +
+                if (dnsRecordType.needsVayDnsServer()) " • ${dnsRecordType.name} (needs vaydns-server)" else ""
     }
 
     fun validate(): List<String> = buildList {

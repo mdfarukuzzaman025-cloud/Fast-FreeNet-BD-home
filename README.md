@@ -19,6 +19,25 @@ Both feed `hev-socks5-tunnel` through `127.0.0.1:41080`, which reads the Android
 - Auto Server Boost (default ON): watches the real traffic counters (no test download, no extra data). When apps send but almost nothing comes back for ~8 s (down < 0.15 Mbps, up >= 0.15 Mbps), the resolver relay gets new UDP source ports, first try at once, then at most every 45 s; the log says when the speed is back. 10 minutes without recovery (V2Ray, Auto reconnect on) trigger one full reconnect, at most every 30 minutes. Field-tested: new UDP ports bring the speed back; restarting DNSTT sessions and capping the query rate did not help. It recovers from a slow spell; it cannot exceed server or carrier capacity.
   Test of the relay logic without a phone: `tools/relay-test/README.txt`
 
+## DNS record type (v1.9.0)
+`libdnstt.so` is now built from [VayDNS](https://github.com/net2share/vaydns) (a fork of dnstt by David
+Fifield) instead of stock dnstt. By default the app runs it with `-dnstt-compat`, which restores the
+original dnstt wire format (TXT records only) — **every existing profile and every stock `dnstt-server`
+keeps working with no changes needed.**
+
+A DNSTT profile's editor now has a "DNS record type" picker (AUTOMATIC, TXT, NULL, CNAME, A, AAAA, MX, NS,
+SRV, CAA). Choosing anything other than AUTOMATIC/TXT drops `-dnstt-compat` and adds `-record-type <type>`
+instead: this is VayDNS's **native** mode, and it is only useful if the provider's server is also running
+`vaydns-server` with the matching `-record-type` (see the VayDNS README's "Record types" section). A stock
+`dnstt-server` only understands TXT and will silently not answer any other type — the app warns about this
+in the editor, it does not hide it.
+
+Not yet field-tested: whether VayDNS's log line that marks a ready session (used to know when to start SSH
+login) matches what `DnsttSshEngine.kt` looks for (`"begin session"`, taken from stock dnstt's log wording).
+If VayDNS logs something different, the 4-second wait in `start()` will just time out and SSH will start on
+schedule anyway (the existing fallback), but the "ready" fast-path may never fire. Check the Logs screen
+after an update to confirm.
+
 ## Build
 Use the GitHub Actions workflow (`.github/workflows/build.yml`). It builds dnstt, Xray-core (pinned tag) and
 hev-socks5-tunnel from source, validates the V2Ray config schema with `xray run -test`, then builds the debug APK.
