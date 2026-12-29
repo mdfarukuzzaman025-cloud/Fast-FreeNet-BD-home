@@ -138,7 +138,18 @@ jobs:
 
       - name: Build debug APK
         working-directory: ${{ steps.project.outputs.dir }}
-        run: gradle --no-daemon clean assembleDebug assembleRelease
+        # Retry: plugin resolution (google()/Gradle Plugin Portal) occasionally fails on a transient
+        # network blip on the runner ("Plugin [id: 'com.android.application'] was not found"), with no
+        # fix on our side -- the config itself is unchanged and has worked on every other run. A clean
+        # retry a few seconds later resolves it most of the time; if it fails 3 times in a row it is very
+        # likely a real, longer outage rather than a one-off blip.
+        run: |
+          for i in 1 2 3; do
+            gradle --no-daemon clean assembleDebug assembleRelease && exit 0
+            echo "::warning::Gradle build failed (attempt $i/3); retrying in 20s in case it was a transient plugin-repository network issue."
+            sleep 20
+          done
+          exit 1
 
       - name: Upload debug APK (safe fallback)
         uses: actions/upload-artifact@v4

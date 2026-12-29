@@ -436,6 +436,22 @@ To use this: in the profile, clear the DNS (Domain Name System) resolver field e
 to UDP, and tunnel count to 1, matching the HTTP Custom config that worked. NOT tested on a phone -- please
 confirm the log now shows "using the phone's own DNS: <ip>" and that it actually connects.
 
+--- v1.9.6 (CI infra only, no app code change) ---
+GitHub Actions failed with "Plugin [id: 'com.android.application'] was not found in any of the following
+sources" at the very first line of the ROOT build.gradle.kts, on a fresh run AND on a re-run. Checked
+build.gradle.kts and settings.gradle.kts: both are exactly as they have been since before v1.9.0, when this
+same config successfully resolved the plugin on every run (the v1.9.0-1.9.4 failures were all later, at
+compileDebugKotlin, which only runs after plugins resolve). Nothing on our side changed. This is almost
+certainly an external Google Maven / Gradle Plugin Portal network issue on the runner, outside the app
+repo's control.
+Mitigation (not a real fix, since there is nothing in this repo to fix): wrapped the "Build debug APK" step
+in a 3-attempt retry with a 20s pause, same pattern as the existing git-clone retries elsewhere in this
+workflow. If it was a transient blip, a retry a few seconds later usually gets past it. If this STILL fails
+after 3 attempts, that points to a longer outage (or something runner-side we cannot see from here) rather
+than a one-off -- at that point waiting longer and re-running later is the only real option, since
+google()/mavenCentral()/gradlePluginPortal() are already all present in settings.gradle.kts and the AGP
+version (8.7.3) is unchanged from every prior successful build.
+
 --- v1.7.13 (NOT yet built or tested on a phone) ---
 From the v1.7.12 per-tunnel log (09:20-09:41): in a collapse usually ONE tunnel is busy, pegged at ~235-270 queries/s (~16 in flight / ~65 ms), the other five idle (2-10 q/s);
 the busy tunnel changes every 1-2 minutes. When all six tunnels were busy (09:24) the app got 13.4 Mbps. So one connection is limited by the per-tunnel query ceiling,
