@@ -100,8 +100,29 @@ data class TunnelConfig(
      * DNS record type for the tunnel's downstream data. AUTOMATIC (default) = stock dnstt-compatible
      * TXT; anything else needs a vaydns-server on the provider's side set to the same -record-type.
      */
-    val dnsRecordType: DnsRecordType = DnsRecordType.AUTOMATIC
+    val dnsRecordType: DnsRecordType = DnsRecordType.AUTOMATIC,
+    val v2HostHeader: String = "",
+    val v2Flow: String = "",
+    val payload: String = "",
+    val blockAds: Boolean = false,
+    val locked: Boolean = false,
+    val expiresAt: Long = 0L,
+    val deviceId: String = ""
 ) {
+    fun putExtras(o: org.json.JSONObject) {
+        o.put("hostHeader", v2HostHeader).put("flow", v2Flow).put("payload", payload).put("blockAds", blockAds)
+            .put("locked", locked).put("expires", expiresAt).put("device", deviceId)
+    }
+    fun withExtras(o: org.json.JSONObject) = copy(
+        v2HostHeader = o.optString("hostHeader"), v2Flow = o.optString("flow"), payload = o.optString("payload"),
+        blockAds = o.optBoolean("blockAds"), locked = o.optBoolean("locked"),
+        expiresAt = o.optLong("expires"), deviceId = o.optString("device"))
+    /** Why this config may not connect on this phone, or null. */
+    fun blocked(phone: String): String? = when {
+        expiresAt > 0 && System.currentTimeMillis() > expiresAt -> "This config has expired"
+        deviceId.isNotBlank() && !deviceId.equals(phone, true) -> "This config is locked to another device"
+        else -> null
+    }
     /** Main resolver plus the extra ones, de-duplicated, each as host:port (default port 53). */
     fun resolverList(): List<String> =
         (listOf(dnsResolver) + dnsResolvers.split('\n', ',', ';', ' ', '\t'))

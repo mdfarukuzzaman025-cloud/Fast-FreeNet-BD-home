@@ -24,6 +24,15 @@ object DnsTransport {
         else -> emptyList()
     }
 
+    /** Endpoint list when the profile's own DNS is https://, tls:// or dot://, else null. */
+    fun custom(r: String): List<String>? {
+        val t = r.trim()
+        if (t.startsWith("https://")) return listOf(t.replace("//dns.google/", "//8.8.8.8/").replace("//cloudflare-dns.com/", "//1.1.1.1/"))
+        if (!t.startsWith("tls://") && !t.startsWith("dot://")) return null
+        val h = t.substringAfter("://").trimEnd('/').replace("dns.google", "8.8.8.8")
+        return listOf(if (h.contains(":")) h else "$h:853")
+    }
+
     /** dnstt-client flag + address for one resolver string. */
     fun args(resolver: String): List<String> = when {
         resolver.startsWith("https://") -> listOf("-doh", resolver)

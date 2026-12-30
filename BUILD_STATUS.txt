@@ -416,42 +416,6 @@ TunnelConfig(...) construction sites project-wide) for any other place a changed
 might have a second, missed call site -- found none. Also worth noting for next time: grep every call
 site of a function before changing its signature, not just the first one found.
 
---- v1.9.5 (NOT yet built or tested on a phone) ---
-Found via direct comparison with HTTP Custom: on the user's network, UDP:53 queries to well-known public
-resolvers (8.8.8.8 etc) get forged SERVFAIL/NXDOMAIN, and DoH to 8.8.8.8/1.1.1.1 gets a MITM'd TLS
-certificate (both are active interference, not app bugs -- the app correctly rejects the bad cert). HTTP
-Custom, with its DNS field left BLANK, connected instantly in single-tunnel UDP mode: it treats a blank DNS
-field as "use the phone/operator's own configured DNS", which this network apparently does not interfere
-with (only the well-known public IPs are targeted).
-ARBDNET did not have this fallback. With dnsResolver/dnsResolvers both blank in UDP mode:
-  - V2RayEngine.kt: cfg.resolverList() is empty -> "ERROR: no DNS resolver set", tunnel never starts.
-  - DnsttSshEngine.kt: cfg.dnsResolver.trim() is empty -> became the literal broken string ":53" with no
-    check catching it, so dnstt-client would fail with a confusing low-level error instead.
-Fixed: both now fall back to the phone's own DNS (ResolverScanner.phoneDns(context), the same
-ConnectivityManager/LinkProperties lookup already used elsewhere) when the profile's DNS field(s) are blank
-and the transport is plain UDP (DoT/DoH already use their own fixed endpoint list, untouched). This matches
-HTTP Custom's actual behavior and should let a profile with a blank DNS field connect on this network the
-same way HTTP Custom's did.
-To use this: in the profile, clear the DNS (Domain Name System) resolver field entirely, set DNS transport
-to UDP, and tunnel count to 1, matching the HTTP Custom config that worked. NOT tested on a phone -- please
-confirm the log now shows "using the phone's own DNS: <ip>" and that it actually connects.
-
---- v1.9.6 (CI infra only, no app code change) ---
-GitHub Actions failed with "Plugin [id: 'com.android.application'] was not found in any of the following
-sources" at the very first line of the ROOT build.gradle.kts, on a fresh run AND on a re-run. Checked
-build.gradle.kts and settings.gradle.kts: both are exactly as they have been since before v1.9.0, when this
-same config successfully resolved the plugin on every run (the v1.9.0-1.9.4 failures were all later, at
-compileDebugKotlin, which only runs after plugins resolve). Nothing on our side changed. This is almost
-certainly an external Google Maven / Gradle Plugin Portal network issue on the runner, outside the app
-repo's control.
-Mitigation (not a real fix, since there is nothing in this repo to fix): wrapped the "Build debug APK" step
-in a 3-attempt retry with a 20s pause, same pattern as the existing git-clone retries elsewhere in this
-workflow. If it was a transient blip, a retry a few seconds later usually gets past it. If this STILL fails
-after 3 attempts, that points to a longer outage (or something runner-side we cannot see from here) rather
-than a one-off -- at that point waiting longer and re-running later is the only real option, since
-google()/mavenCentral()/gradlePluginPortal() are already all present in settings.gradle.kts and the AGP
-version (8.7.3) is unchanged from every prior successful build.
-
 --- v1.7.13 (NOT yet built or tested on a phone) ---
 From the v1.7.12 per-tunnel log (09:20-09:41): in a collapse usually ONE tunnel is busy, pegged at ~235-270 queries/s (~16 in flight / ~65 ms), the other five idle (2-10 q/s);
 the busy tunnel changes every 1-2 minutes. When all six tunnels were busy (09:24) the app got 13.4 Mbps. So one connection is limited by the per-tunnel query ceiling,

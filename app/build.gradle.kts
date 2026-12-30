@@ -11,9 +11,9 @@ android {
         applicationId = "com.arbdnet.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "1.9.4"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        versionCode = 54
+        versionName = "2.0.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

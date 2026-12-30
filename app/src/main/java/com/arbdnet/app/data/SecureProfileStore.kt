@@ -26,6 +26,8 @@ class SecureProfileStore(context: Context) {
         return gen.generateKey()
     }
 
+    fun hasData() = prefs.contains("profiles")
+
     fun load(): List<TunnelConfig> = try {
         val blob = prefs.getString("profiles", null) ?: return emptyList()
         val packed = Base64.decode(blob, Base64.NO_WRAP)
@@ -57,13 +59,18 @@ class SecureProfileStore(context: Context) {
                 dnsResolvers = o.optString("dnsres"), dnsTunnels = o.optInt("dnstun", 2).coerceIn(1, 16),
                 // Absent in profiles saved before this field existed -> AUTOMATIC (stock dnstt-compatible).
                 dnsRecordType = enumOr(o.optString("rectype"), DnsRecordType.AUTOMATIC)
-            )
+            ).withExtras(o)
         }
-    } catch (_: Exception) { emptyList() }
+    } catch (_: Exception) {
+        // Keep the unreadable blob so a later save cannot destroy it.
+        prefs.edit().putString("profiles_backup", prefs.getString("profiles", null)).apply()
+        emptyList()
+    }
 
     fun save(items: List<TunnelConfig>) {
         val arr = JSONArray()
         items.forEach { c -> arr.put(JSONObject().apply {
+            c.putExtras(this)
             put("id",c.id); put("name",c.profileName); put("protocol",c.protocol.name); put("resolver",c.dnsResolver); put("nameserver",c.nameserver)
             put("key",c.dnsPublicKey); put("domain",c.tunnelDomain); put("host",c.sshHost); put("port",c.sshPort); put("username",c.sshUsername); put("password",c.sshPassword); put("draft",c.draft)
             put("kind",c.kind.name); put("v2proto",c.v2Protocol.name); put("v2net",c.v2Network.name); put("v2host",c.v2Host); put("v2port",c.v2Port)

@@ -9,6 +9,8 @@ import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
@@ -62,7 +64,13 @@ class TunnelVpnService : VpnService() {
         val connectedAt: StateFlow<Long> = _connectedAt
         private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-        fun appendLog(line: String, persist: Boolean = true) {
+        @Volatile var hide = false
+        @Volatile var secrets: List<String> = emptyList()
+        private val SENSITIVE = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{64}|\\b\\d{1,3}(\\.\\d{1,3}){3}\\b")
+
+        fun appendLog(raw: String, persist: Boolean = true) {
+            var line = if (hide) SENSITIVE.replace(raw, "***") else raw
+            for (s in secrets) line = line.replace(s, "***", true)
             val t = synchronized(clock) { clock.format(Date()) }
             val stamped = "$t $line"
             // Keep the in-memory log bounded; a long session must not grow it without limit.
@@ -101,6 +109,19 @@ class TunnelVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         CrashReporter.init(applicationContext)
+        try { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netWatch) } catch (_: Exception) { }
+    }
+
+    private var lastNet: Network? = null
+    private val netWatch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val changed = lastNet != null && lastNet != network
+            lastNet = network
+            if (changed && _connectedAt.value != 0L && SettingsStore(applicationContext).autoReconnect) {
+                reconnectAttempts = 0
+                handleTunnelLost("Network changed; reconnecting.")
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -142,6 +163,12 @@ class TunnelVpnService : VpnService() {
             stopSelf()
             return
         }
+        cfg.blocked(com.arbdnet.app.Vault.phoneId(this))?.let {
+            _status.value = "Failed"; appendLog("ERROR: $it"); stopSelf(); return
+        }
+        val prefs = SettingsStore(this)
+        hide = prefs.hideInLogs || cfg.locked
+        secrets = if (cfg.locked) listOf(cfg.v2Host, cfg.sshHost, cfg.nameserver, cfg.tunnelDomain, cfg.sshUsername, cfg.v2Sni, cfg.v2HostHeader).filter { it.length > 2 } else emptyList()
         currentProfileId = cfg.id
         currentProfileName = cfg.profileName
         currentKind = cfg.kind
@@ -150,8 +177,18 @@ class TunnelVpnService : VpnService() {
             val eng: TunnelEngine =
                 if (cfg.kind == ProfileKind.V2RAY) V2RayEngine(applicationContext) else DnsttSshEngine(applicationContext)
             engine = eng
-            val ok = eng.start(cfg) { appendLog(it) }
+            val types = listOf("AUTOMATIC", "NULL", "CNAME", "A")
+            val run = if (prefs.smartRecord) cfg.copy(dnsRecordType = com.arbdnet.app.data.DnsRecordType.valueOf(types[reconnectAttempts % 4])) else cfg
+            val ok = eng.start(run) { appendLog(it) }
             if (stopping) return@launch
+            if (!ok && reconnectAttempts in (if (prefs.smartRecord) 0 else 1) until MAX_AUTO_RECONNECT) {
+                reconnectAttempts++
+                appendLog("Reconnect failed; try $reconnectAttempts/$MAX_AUTO_RECONNECT shortly.")
+                delay(5000L * reconnectAttempts)
+                pendingStart = cfg.id
+                stopVpn()
+                return@launch
+            }
             if (!ok) {
                 _status.value = "Failed"
                 appendLog("Tunnel/SSH failed, VPN not started.")
@@ -238,6 +275,10 @@ class TunnelVpnService : VpnService() {
                 if (stopping) break
                 TrafficCounter.commit(SettingsStore(applicationContext))
                 ensureWakeLock()
+                val saved = SecureProfileStore(applicationContext).load().firstOrNull { it.id == currentProfileId }
+                if (saved != null && saved.expiresAt > 0 && System.currentTimeMillis() > saved.expiresAt) {
+                    appendLog("This config has expired."); stopVpn(); break
+                }
                 val tNow = SystemClock.elapsedRealtime()
                 // Regular port change every 90 s (test of the per-port throttling idea).
                 if (currentKind == ProfileKind.V2RAY && tNow - lastRegular >= 90_000 &&
@@ -313,7 +354,7 @@ class TunnelVpnService : VpnService() {
                     break
                 }
                 // V2Ray: after 90 s up, earlier drops no longer use up the reconnect attempts.
-                if (currentKind == ProfileKind.V2RAY && SystemClock.elapsedRealtime() - upSince > 90_000) {
+                if (SystemClock.elapsedRealtime() - upSince > 90_000) {
                     reconnectAttempts = 0
                 }
             }
@@ -406,7 +447,9 @@ class TunnelVpnService : VpnService() {
                 monitor = null
                 statsJob?.cancel()
                 statsJob = null
-                job?.cancel()
+                val old = job
+                old?.cancel()
+                withTimeoutOrNull(8000) { old?.join() }
                 job = null
                 if (Tun2Socks.available) {
                     Tun2Socks.stop()
@@ -561,6 +604,7 @@ class TunnelVpnService : VpnService() {
         // Last-resort cleanup so nothing keeps running or holding ports after the service dies.
         _connectedAt.value = 0L
         releaseWakeLock()
+        try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netWatch) } catch (_: Exception) { }
         try { if (Tun2Socks.available) Tun2Socks.requestStop() } catch (_: Throwable) { }
         closeNativeFd()
         try { tun?.close() } catch (_: Throwable) { }

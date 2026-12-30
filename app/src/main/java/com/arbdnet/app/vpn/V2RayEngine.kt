@@ -131,6 +131,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         fun killLeftovers() {
             watchGen++
             UdpRelay.closeAll()
+            PayloadProxy.stop()
             relayMode = false
             val all = ArrayList<Process>()
             process?.let { all.add(it) }
@@ -223,10 +224,16 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
             target = "$host:${cfg.v2Port}"
         }
 
+        var xrayAddress = address
+        var xrayPort = port
+        if (!cfg.v2ViaDns && cfg.payload.isNotBlank()) {
+            xrayPort = PayloadProxy.start(address, port, host, cfg.payload)
+            xrayAddress = "127.0.0.1"
+        }
         val workDir = File(context.cacheDir, "xray").apply { mkdirs() }
         val cfgFile = File(workDir, "config.json")
         try {
-            cfgFile.writeText(XrayConfig.build(cfg, address, port, SOCKS_PORT, extraPorts))
+            cfgFile.writeText(XrayConfig.build(cfg, xrayAddress, xrayPort, SOCKS_PORT, extraPorts))
         } catch (e: Exception) {
             log("ERROR: cannot write Xray config: ${e.message}")
             return@withContext false
@@ -294,7 +301,7 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         val domain = cfg.tunnelDomain.ifBlank { cfg.nameserver }.trim()
         val settings0 = SettingsStore(context)
         // v1.8.0: DoT/DoH = fixed public endpoints, TCP based, no UDP relay (one connection per tunnel).
-        val tcpEndpoints = DnsTransport.endpoints(settings0.dnsTransport)
+        val tcpEndpoints = DnsTransport.custom(cfg.dnsResolver) ?: DnsTransport.endpoints(settings0.dnsTransport)
         val tcpMode = tcpEndpoints.isNotEmpty()
         val useRelay = settings0.resolverRelay && !tcpMode
         UdpRelay.maxQps = if (useRelay) settings0.queryCap else 0

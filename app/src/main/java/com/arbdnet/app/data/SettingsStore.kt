@@ -14,6 +14,14 @@ class SettingsStore(context: Context) {
         }
     }
 
+    var smartRecord: Boolean
+        get() = p.getBoolean("smart_record", false)
+        set(v) { p.edit().putBoolean("smart_record", v).apply() }
+
+    var hideInLogs: Boolean
+        get() = p.getBoolean("hide_logs", false)
+        set(v) { p.edit().putBoolean("hide_logs", v).apply() }
+
     var autoReconnect: Boolean
         get() = p.getBoolean("auto_reconnect", true)
         set(v) { p.edit().putBoolean("auto_reconnect", v).apply() }

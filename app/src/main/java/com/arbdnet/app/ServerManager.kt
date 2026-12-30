@@ -77,13 +77,14 @@ private fun exportJson(c: TunnelConfig, includeSecret: Boolean): String {
             if (includeSecret) put("password", c.sshPassword)
         }
     }
+    c.putExtras(p)
     val version = if (c.kind == ProfileKind.V2RAY) 2 else 1
     return JSONObject().put("format", "arbdnet").put("version", version).put("profile", p).toString(2)
 }
 
 internal fun parseImport(text: String): TunnelConfig? = try {
     // Some editors and chat apps add a byte-order mark or spaces in front; JSONObject rejects them.
-    val root = JSONObject(text.trim().removePrefix("\uFEFF").trim())
+    val root = JSONObject(Vault.open(text.trim().removePrefix("\uFEFF").trim()))
     if (root.optString("format") != "arbdnet") {
         null
     } else {
@@ -129,7 +130,7 @@ internal fun parseImport(text: String): TunnelConfig? = try {
                 dnsRecordType = enumOr(o.optString("recordType"), DnsRecordType.AUTOMATIC)
             )
         }
-        cfg.copy(draft = cfg.validate().isNotEmpty())
+        cfg.withExtras(o).copy(draft = cfg.validate().isNotEmpty())
     }
 } catch (_: Exception) {
     null
@@ -165,6 +166,9 @@ fun ServerManagerScreen(
     var deleting by remember { mutableStateOf<TunnelConfig?>(null) }
     var exporting by remember { mutableStateOf<TunnelConfig?>(null) }
     var exportSecret by remember { mutableStateOf(false) }
+    var lock by remember { mutableStateOf(false) }
+    var days by remember { mutableStateOf("") }
+    var bind by remember { mutableStateOf("") }
     var exportPayload by remember { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<String?>(null) }
 
@@ -216,6 +220,15 @@ fun ServerManagerScreen(
                 modifier = Modifier.weight(1f)
             ) { Text("Create / Draft") }
         }
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                val clip = context.getSystemService(android.content.ClipboardManager::class.java)
+                val cfg = parseLink(clip.primaryClip?.getItemAt(0)?.text?.toString().orEmpty())
+                if (cfg != null) { profiles.add(cfg); onSave(profiles.toList()) }
+                Toast.makeText(context, if (cfg != null) "Imported ${cfg.profileName}" else "No supported vless/vmess link in clipboard", Toast.LENGTH_LONG).show()
+            }
+        ) { Text("Import link from clipboard") }
         Spacer(Modifier.height(14.dp))
         if (profiles.isEmpty()) Text("No server added yet. Tap Create / Draft or Import Config.")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -237,7 +250,9 @@ fun ServerManagerScreen(
                                 Spacer(Modifier.height(3.dp))
                                 KindBadge(p)
                                 Spacer(Modifier.height(3.dp))
-                                if (v2 && !p.v2ViaDns) {
+                                if (p.locked) {
+                                    Text("🔒 Locked config", style = MaterialTheme.typography.bodySmall)
+                                } else if (v2 && !p.v2ViaDns) {
                                     Text("${p.v2Host}:${p.v2Port}", style = MaterialTheme.typography.bodySmall)
                                 } else {
                                     Text("Nameserver: ${p.nameserver} • via ${p.dnsResolver}", style = MaterialTheme.typography.bodySmall)
@@ -254,7 +269,8 @@ fun ServerManagerScreen(
                                 DropdownMenu(expanded = menuFor == p.id, onDismissRequest = { menuFor = null }) {
                                     DropdownMenuItem(
                                         text = { Text("Export (.arbdnet)") },
-                                        onClick = { menuFor = null; exportSecret = true; exporting = p }
+                                        enabled = !p.locked,
+                                        onClick = { menuFor = null; exportSecret = false; exporting = p }
                                     )
                                 }
                             }
@@ -263,7 +279,7 @@ fun ServerManagerScreen(
                             TextButton(onClick = { onSelect(p) }, enabled = !p.draft) {
                                 Text(if (selectedId == p.id) "✔ Selected" else "Select")
                             }
-                            TextButton(onClick = { editing = p; creating = false }) { Text("Edit") }
+                            TextButton(enabled = !p.locked, onClick = { editing = p; creating = false }) { Text("Edit") }
                             TextButton(onClick = { deleting = p }) { Text("Delete") }
                         }
                     }
@@ -319,11 +335,19 @@ fun ServerManagerScreen(
                             else "Include SSH password so the config works after import (plain text in the file; keep the file private)"
                         )
                     }
+                    SwitchRow("Lock config (cannot view or edit)", lock) { lock = it }
+                    if (lock) {
+                        Field("Expire after days (blank = never)", days) { days = it }
+                        Field("Only this Device ID (blank = any)", bind) { bind = it }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    exportPayload = exportJson(target, exportSecret)
+                    val d = days.trim().toLongOrNull() ?: 0L
+                    exportPayload = if (lock) Vault.seal(exportJson(target.copy(locked = true,
+                        expiresAt = if (d > 0) System.currentTimeMillis() + d * 86_400_000L else 0L,
+                        deviceId = bind.trim()), true)) else exportJson(target, exportSecret)
                     val safe = target.profileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     exporting = null
                     exportLauncher.launch("$safe.arbdnet")
@@ -361,6 +385,16 @@ private fun Field(
         singleLine = singleLine, minLines = minLines, shape = FieldShape,
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None
     )
+}
+
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
 }
 
 @Composable
@@ -448,6 +482,10 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
     var extraResolvers by remember(value.id) { mutableStateOf(init.extraResolvers) }
     var tunnels by remember(value.id) { mutableStateOf(init.tunnels) }
     var recordType by remember(value.id) { mutableStateOf(init.recordType) }
+    var hostHeader by remember(value.id) { mutableStateOf(value.v2HostHeader) }
+    var flow by remember(value.id) { mutableStateOf(value.v2Flow) }
+    var httpPayload by remember(value.id) { mutableStateOf(value.payload) }
+    var ads by remember(value.id) { mutableStateOf(value.blockAds) }
     var scanning by remember(value.id) { mutableStateOf(false) }
     var scanInfo by remember(value.id) { mutableStateOf("") }
     val scanCtx = LocalContext.current
@@ -461,6 +499,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
         host = i.sshHost; port = i.sshPort; username = i.sshUser; password = i.sshPass
         v2Network = i.network; v2Host = i.v2Host; v2Port = i.v2Port; v2Uuid = i.uuid; v2Sni = i.sni
         v2Tls = i.tls; v2Path = i.path; v2Lan = i.lan; vpnDns = i.vpnDns; v2Mux = i.mux; extraResolvers = i.extraResolvers; tunnels = i.tunnels; recordType = i.recordType; error = ""
+        hostHeader = c.v2HostHeader; flow = c.v2Flow; httpPayload = c.payload; ads = c.blockAds
     }
 
     fun normalizedPath(): String {
@@ -504,6 +543,10 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
             // V2Ray+SlowDNS both run libdnstt.so underneath (see DnsttSshEngine.kt / V2RayEngine.kt).
             // Standard SlowDNS is a different protocol, so it stays AUTOMATIC (ignored either way).
             dnsRecordType = if (viaDns && (protocol == SlowDnsProtocol.DNSTT || !isSsh)) recordType else DnsRecordType.AUTOMATIC,
+            v2HostHeader = hostHeader.trim(),
+            v2Flow = if (payload == "VLESS" && v2Network == V2Network.TCP && v2Tls) flow else "",
+            payload = if (viaDns) "" else httpPayload.trim(),
+            blockAds = ads,
             draft = draft
         )
     }
@@ -541,6 +584,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                     HorizontalDivider()
                     Text("Connection Parameters", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Crimson)
 
+                    Section("Method") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Chip("SlowDNS", viaDns) { viaDns = true }
                         Chip("Direct V2Ray", !viaDns) { viaDns = false; if (payload == "SSH") payload = "VLESS" }
@@ -551,7 +595,9 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                         Chip("SSH", payload == "SSH", enabled = viaDns) { payload = "SSH" }
                     }
 
-                    if (!isSsh) {
+                    }
+
+                    if (!isSsh) Section("Server") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Chip("TCP", v2Network == V2Network.TCP) { v2Network = V2Network.TCP }
                             Chip("WS", v2Network == V2Network.WS) { v2Network = V2Network.WS }
@@ -566,10 +612,20 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                             Text("TLS", fontSize = 14.sp)
                             Switch(checked = v2Tls, onCheckedChange = { v2Tls = it })
                         }
-                        if (v2Network == V2Network.WS) Field("WebSocket path", v2Path) { v2Path = it }
+                        if (v2Network == V2Network.WS) {
+                            Field("WebSocket path", v2Path) { v2Path = it }
+                            Field("Host header (empty = SNI)", hostHeader) { hostHeader = it }
+                        }
+                        if (payload == "VLESS" && v2Network == V2Network.TCP && v2Tls) {
+                            SwitchRow("Flow: xtls-rprx-vision", flow.isNotEmpty()) { flow = if (it) "xtls-rprx-vision" else "" }
+                        }
+                        if (!viaDns) {
+                            Field("HTTP payload (optional)", httpPayload, singleLine = false) { httpPayload = it }
+                            Text("Tags: [crlf] [host] [port]. Sent to the server before V2Ray starts.", fontSize = 12.sp)
+                        }
                     }
 
-                    if (viaDns) {
+                    if (viaDns) Section("SlowDNS") {
                         if (isSsh) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Chip("DNSTT", protocol == SlowDnsProtocol.DNSTT) { protocol = SlowDnsProtocol.DNSTT }
@@ -611,7 +667,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                         }
                         Field("SlowDNS NS Domain", ns) { ns = it }
                         Field("SlowDNS Public Key (64 hex)", key, singleLine = false) { key = it }
-                        Field("DNS Resolver (e.g. 8.8.8.8)", resolver) { resolver = it }
+                        Field("DNS: 8.8.8.8, https://… or tls://…", resolver) { resolver = it }
                         Field("Extra resolvers (optional, one per line)", extraResolvers, singleLine = false) { extraResolvers = it }
                         Text(
                             "With Resolver relay on (Settings, default), DNSTT spreads its queries over ALL resolvers listed here at once and " +
@@ -674,17 +730,18 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                         }
                     }
 
-                    if (isSsh) {
+                    if (isSsh) Section("SSH") {
                         Field("SSH Host", host) { host = it }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Field("SSH Port", port, Modifier.weight(1f)) { port = it }
                             Field("SSH Username", username, Modifier.weight(2f)) { username = it }
                         }
                         Field("SSH Password", password, password = true) { password = it }
-                    } else {
+                    } else Section("Options") {
                         Field("VPN DNS (Optional, IPv4)", vpnDns) { vpnDns = it }
                         Text("Blank = fast built-in DNS (names are resolved by your server). Or enter e.g. 8.8.8.8 to use a real DNS server through the tunnel.", fontSize = 12.sp, color = Color(0xFF596273))
                         SwitchRow("Xray Mux (Multiplex streams, V2Ray)", v2Mux) { v2Mux = it }
+                        SwitchRow("Block ads (basic list)", ads) { ads = it }
                         SwitchRow("Bypass LAN / private IPs", v2Lan) { v2Lan = it }
                     }
                 }

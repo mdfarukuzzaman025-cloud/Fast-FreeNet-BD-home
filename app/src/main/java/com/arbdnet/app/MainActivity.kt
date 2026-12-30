@@ -101,6 +101,15 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         TrafficCounter.visible.value = true
+        if (QuickTile.wantConnect) {
+            QuickTile.wantConnect = false
+            val id = SettingsStore(this).selectedProfileId
+            val cfg = SecureProfileStore(this).load().firstOrNull { it.id == id }
+            if (cfg != null && !cfg.draft && cfg.validate().isEmpty()) requestVpn {
+                startService(Intent(this, TunnelVpnService::class.java)
+                    .setAction(TunnelVpnService.ACTION_START).putExtra(TunnelVpnService.EXTRA_PROFILE_ID, cfg.id))
+            }
+        }
     }
 
     override fun onStop() {
@@ -180,7 +189,7 @@ private fun ARBDNetApp(activity: MainActivity) {
     val settings = remember { SettingsStore(context) }
     val profileStore = remember { SecureProfileStore(context) }
     val initialProfiles = remember {
-        profileStore.load().ifEmpty { listOf(vpnJantitIndia10Template()) }
+        if (profileStore.hasData()) profileStore.load() else listOf(vpnJantitIndia10Template())
     }
     var profiles by remember { mutableStateOf(initialProfiles) }
     var selectedProfileId by remember {
@@ -210,10 +219,9 @@ private fun ARBDNetApp(activity: MainActivity) {
         mutableStateOf(initialProfiles.firstOrNull { it.id == selectedProfileId }?.profileName ?: "Select Server")
     }
     LaunchedEffect(Unit) {
-        if (profileStore.load().isEmpty()) profileStore.save(initialProfiles)
+        if (!profileStore.hasData()) profileStore.save(initialProfiles)
     }
     var showServerPicker by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
     val running = status == "Connected" || status == "Connecting…" || status == "Disconnecting…"
 
     // Live speed (bytes relayed through the SSH tunnel per second) and connection timer.
@@ -306,18 +314,16 @@ private fun ARBDNetApp(activity: MainActivity) {
                     Spacer(Modifier.width(12.dp))
                     Text("ARBDNEt VPN", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
                 }
-                IconButton(onClick = { showSettings = true }) {
-                    Text("⚙", color = Muted, fontSize = 22.sp)
+                IconButton(onClick = { tab = "Logs" }) {
+                    Text("≡", color = Muted, fontSize = 22.sp)
                 }
             }
         },
         bottomBar = {
             NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
                 val items = listOf(
-                    Triple("Home", "⌂", "Home"),
-                    Triple("Servers", "▤", "Servers"),
-                    Triple("Logs", "≡", "Logs"),
-                    Triple("Telegram", "✉", "Telegram")
+                    Triple("Home", "⌂", "Home"), Triple("Profiles", "▤", "Servers"),
+                    Triple("Settings", "⚙", "Settings"), Triple("Guide", "?", "Guide")
                 )
                 items.forEach { (label, icon, key) ->
                     NavigationBarItem(
@@ -416,16 +422,21 @@ private fun ARBDNetApp(activity: MainActivity) {
                         ) { Text("CLEAR") }
                     }
                     Spacer(Modifier.height(12.dp))
+                    var errorsOnly by remember { mutableStateOf(false) }
+                    FilterChip(selected = errorsOnly, onClick = { errorsOnly = !errorsOnly }, label = { Text("Errors and warnings only") })
+                    val shown = if (!errorsOnly) logText else logText.lineSequence()
+                        .filter { l -> listOf("error", "fail", "warn").any { l.contains(it, true) } }.joinToString("\n")
                     Card(Modifier.fillMaxWidth().weight(1f)) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
-                            Text(logText.ifBlank { "No logs yet" }, Modifier.fillMaxWidth().padding(16.dp), color = Muted)
+                            Text(shown.ifBlank { "No logs yet" }, Modifier.fillMaxWidth().padding(16.dp), color = Muted)
                         }
                     }
                 }
             }
+            "Settings" -> SettingsScreen(settings, Modifier.padding(padding))
             else -> Column(Modifier.fillMaxSize().padding(padding).padding(20.dp)) {
-                Text("Telegram", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Add your official Telegram channel link in Settings when available.", color = Muted)
+                Text("Guide", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("1. Profiles: create a config, import a .arbdnet file, or import a vless/vmess link.\n\n2. SlowDNS needs the NS domain and public key from your server.\n\n3. Select the profile and tap START on Home.\n\n4. Problem? Open Logs (top right).", color = Muted)
             }
         }
     }
@@ -439,9 +450,6 @@ private fun ARBDNetApp(activity: MainActivity) {
                     }.padding(vertical = 12.dp))
             }; if (profiles.isEmpty()) Text("Add a server from the Servers tab") } },
             confirmButton = { TextButton(onClick = { showServerPicker = false }) { Text("Close") } })
-    }
-    if (showSettings) {
-        SettingsDialog(settings) { showSettings = false }
     }
     importCandidate?.let { cfg ->
         AlertDialog(
@@ -471,7 +479,9 @@ private fun ARBDNetApp(activity: MainActivity) {
 }
 
 @Composable
-private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
+private fun SettingsScreen(settings: SettingsStore, modifier: Modifier) {
+    var smart by remember { mutableStateOf(settings.smartRecord) }
+    var hideLogs by remember { mutableStateOf(settings.hideInLogs) }
     var auto by remember { mutableStateOf(settings.autoReconnect) }
     var boost by remember { mutableStateOf(settings.autoServerBoost) }
     var notif by remember { mutableStateOf(settings.notifications) }
@@ -494,10 +504,7 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
             delay(1500)
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Settings") },
-        text = {
+    Box(modifier.padding(20.dp)) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto reconnect")
@@ -591,6 +598,17 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                         }
                     }
                 ) { Text(if (batteryOff) "Battery optimization is off" else "Turn off battery optimization") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Smart AUTO record type (vaydns-server only)", Modifier.weight(1f))
+                    Switch(checked = smart, onCheckedChange = { smart = it; settings.smartRecord = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hide IP / UUID / key in logs", Modifier.weight(1f))
+                    Switch(checked = hideLogs, onCheckedChange = { hideLogs = it; settings.hideInLogs = it })
+                }
+                OutlinedButton(onClick = {
+                    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Device ID", Vault.phoneId(ctx)))
+                }) { Text("Copy Device ID: ${Vault.phoneId(ctx)}") }
                 Text("Connection timeout (seconds)", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(20, 40, 60, 90).forEach { v ->
@@ -609,11 +627,9 @@ private fun SettingsDialog(settings: SettingsStore, onDismiss: () -> Unit) {
                 }
                 OutlinedButton(onClick = { settings.resetUsage(); usageReset++ }) { Text("Reset data counter") }
                 Text("Changes apply from the next connection.", color = Muted, fontSize = 12.sp)
-                Text("ARBDNEt VPN • Version 1.7.0", color = Muted, fontSize = 12.sp)
+                Text("ARBDNEt VPN • Version 2.0.0", color = Muted, fontSize = 12.sp)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
-    )
+    }
 }
 
 @Composable

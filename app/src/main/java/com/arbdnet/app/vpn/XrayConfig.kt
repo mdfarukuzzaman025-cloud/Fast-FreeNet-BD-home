@@ -41,6 +41,7 @@ object XrayConfig {
             val user = JSONObject().put("id", cfg.v2Uuid.trim()).put("level", 0)
             if (cfg.v2Protocol == V2Protocol.VLESS) {
                 user.put("encryption", "none")
+                if (cfg.v2Flow.isNotEmpty()) user.put("flow", cfg.v2Flow)
             } else {
                 user.put("alterId", 0).put("security", "auto")
             }
@@ -65,6 +66,7 @@ object XrayConfig {
             if (ws) {
                 val wsSettings = JSONObject().put("path", cfg.v2WsPath.ifBlank { "/" })
                 if (sni.isNotEmpty()) wsSettings.put("headers", JSONObject().put("Host", sni))
+                if (cfg.v2HostHeader.isNotBlank()) wsSettings.put("headers", JSONObject().put("Host", cfg.v2HostHeader))
                 stream.put("wsSettings", wsSettings)
             }
 
@@ -73,7 +75,7 @@ object XrayConfig {
                 .put("protocol", if (cfg.v2Protocol == V2Protocol.VLESS) "vless" else "vmess")
                 .put("settings", settings)
                 .put("streamSettings", stream)
-            if (cfg.v2Mux) proxy.put("mux", JSONObject().put("enabled", true).put("concurrency", 8))
+            if (cfg.v2Mux && cfg.v2Flow.isEmpty()) proxy.put("mux", JSONObject().put("enabled", true).put("concurrency", 8))
             return proxy
         }
 
@@ -111,6 +113,11 @@ object XrayConfig {
         rules.put(
             JSONObject().put("type", "field").put("network", "udp").put("port", "443").put("outboundTag", "block")
         )
+        if (cfg.blockAds) {
+            val ads = listOf("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+                "applovin.com", "unityads.unity3d.com", "adcolony.com", "vungle.com", "inmobi.com", "startappservice.com")
+            rules.put(JSONObject().put("type", "field").put("domain", JSONArray(ads.map { "domain:$it" })).put("outboundTag", "block"))
+        }
         if (cfg.v2BypassLan) {
             rules.put(
                 JSONObject().put("type", "field").put("ip", JSONArray(LAN)).put("outboundTag", "direct")

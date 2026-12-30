@@ -77,7 +77,7 @@ class DnsttSshEngine(private val context: Context) : TunnelEngine {
 
         // Resolver relay (see UdpRelay): with 2+ resolvers in the profile, the single SSH tunnel uses all of them.
         var dnsttResolver = resolver
-        val tcpEndpoints = DnsTransport.endpoints(settings.dnsTransport)
+        val tcpEndpoints = DnsTransport.custom(cfg.dnsResolver) ?: DnsTransport.endpoints(settings.dnsTransport)
         val useRelay = settings.resolverRelay && tcpEndpoints.isEmpty()
         if (tcpEndpoints.isNotEmpty()) {
             dnsttResolver = tcpEndpoints.first()
