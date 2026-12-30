@@ -389,10 +389,28 @@ private fun Field(
 
 @Composable
 private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    var open by remember { mutableStateOf(true) }
     OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, fontWeight = FontWeight.Bold)
-            content()
+            Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                Text(if (open) "︿" else "﹀")
+            }
+            if (open) content()
+        }
+    }
+}
+
+@Composable
+private fun Drop(label: String, current: String, options: List<String>, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), shape = FieldShape) {
+            Text("$label: $current", Modifier.weight(1f))
+            Text("▾")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { o -> DropdownMenuItem(text = { Text(o) }, onClick = { open = false; onPick(o) }) }
         }
     }
 }
@@ -486,6 +504,9 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
     var flow by remember(value.id) { mutableStateOf(value.v2Flow) }
     var httpPayload by remember(value.id) { mutableStateOf(value.payload) }
     var ads by remember(value.id) { mutableStateOf(value.blockAds) }
+    fun joinHost(h: String, p: String) = if (p.isEmpty()) h else if (h.contains(':')) "[$h]:$p" else "$h:$p"
+    var hostPort by remember(value.id) { mutableStateOf(joinHost(init.v2Host, init.v2Port)) }
+    var showPayload by remember(value.id) { mutableStateOf(value.payload.isNotEmpty()) }
     var scanning by remember(value.id) { mutableStateOf(false) }
     var scanInfo by remember(value.id) { mutableStateOf("") }
     val scanCtx = LocalContext.current
@@ -499,7 +520,7 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
         host = i.sshHost; port = i.sshPort; username = i.sshUser; password = i.sshPass
         v2Network = i.network; v2Host = i.v2Host; v2Port = i.v2Port; v2Uuid = i.uuid; v2Sni = i.sni
         v2Tls = i.tls; v2Path = i.path; v2Lan = i.lan; vpnDns = i.vpnDns; v2Mux = i.mux; extraResolvers = i.extraResolvers; tunnels = i.tunnels; recordType = i.recordType; error = ""
-        hostHeader = c.v2HostHeader; flow = c.v2Flow; httpPayload = c.payload; ads = c.blockAds
+        hostHeader = c.v2HostHeader; flow = c.v2Flow; httpPayload = c.payload; ads = c.blockAds; hostPort = joinHost(i.v2Host, i.v2Port); showPayload = c.payload.isNotEmpty()
     }
 
     fun normalizedPath(): String {
@@ -579,109 +600,32 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Field("Config Name", name) { name = it }
-                    Text("Note (Optional)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF374151))
-                    Field("Note", note, singleLine = false, minLines = 3) { note = it }
-                    HorizontalDivider()
-                    Text("Connection Parameters", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Crimson)
-
+                    Field("Note (optional)", note, singleLine = false) { note = it }
                     Section("Method") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip("SlowDNS", viaDns) { viaDns = true }
-                        Chip("Direct V2Ray", !viaDns) { viaDns = false; if (payload == "SSH") payload = "VLESS" }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip("VLESS", payload == "VLESS") { payload = "VLESS" }
-                        Chip("VMESS", payload == "VMESS") { payload = "VMESS" }
-                        Chip("SSH", payload == "SSH", enabled = viaDns) { payload = "SSH" }
-                    }
-
-                    }
-
-                    if (!isSsh) Section("Server") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Chip("TCP", v2Network == V2Network.TCP) { v2Network = V2Network.TCP }
-                            Chip("WS", v2Network == V2Network.WS) { v2Network = V2Network.WS }
+                            Chip("Payload", showPayload && !viaDns, enabled = !viaDns) {
+                                showPayload = !showPayload
+                                if (!showPayload) httpPayload = ""
+                            }
+                            Chip("TLS", v2Tls && !isSsh, enabled = !isSsh) { v2Tls = !v2Tls }
+                            Chip("SlowDNS", viaDns) { viaDns = !viaDns; if (!viaDns && payload == "SSH") payload = "VLESS" }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Field(if (viaDns) "Server Host (optional)" else "Server Host", v2Host, Modifier.weight(2f)) { v2Host = it }
-                            Field(if (viaDns) "Port (optional)" else "Port", v2Port, Modifier.weight(1f)) { v2Port = it }
-                        }
-                        Field("V2Ray UUID / ID", v2Uuid) { v2Uuid = it }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Field("SNI / Host (Optional)", v2Sni, Modifier.weight(1f)) { v2Sni = it }
-                            Text("TLS", fontSize = 14.sp)
-                            Switch(checked = v2Tls, onCheckedChange = { v2Tls = it })
-                        }
-                        if (v2Network == V2Network.WS) {
-                            Field("WebSocket path", v2Path) { v2Path = it }
-                            Field("Host header (empty = SNI)", hostHeader) { hostHeader = it }
-                        }
-                        if (payload == "VLESS" && v2Network == V2Network.TCP && v2Tls) {
-                            SwitchRow("Flow: xtls-rprx-vision", flow.isNotEmpty()) { flow = if (it) "xtls-rprx-vision" else "" }
-                        }
-                        if (!viaDns) {
-                            Field("HTTP payload (optional)", httpPayload, singleLine = false) { httpPayload = it }
-                            Text("Tags: [crlf] [host] [port]. Sent to the server before V2Ray starts.", fontSize = 12.sp)
+                        if (showPayload && !viaDns) {
+                            Field("Payload: [crlf] [host] [port]", httpPayload, singleLine = false) { httpPayload = it }
                         }
                     }
-
                     if (viaDns) Section("SlowDNS") {
-                        if (isSsh) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Chip("DNSTT", protocol == SlowDnsProtocol.DNSTT) { protocol = SlowDnsProtocol.DNSTT }
-                                Chip("Standard SlowDNS", protocol == SlowDnsProtocol.STANDARD_SLOWDNS) { protocol = SlowDnsProtocol.STANDARD_SLOWDNS }
-                            }
-                            if (protocol == SlowDnsProtocol.STANDARD_SLOWDNS) {
-                                Text(
-                                    "Standard SlowDNS needs the provider's matching protocol adapter. Saving a key here does not make it DNSTT-compatible.",
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.error
-                                )
-                            }
+                        Drop("Type", if (recordType == DnsRecordType.AUTOMATIC) "Automatic" else recordType.name,
+                            DnsRecordType.values().map { it.name }) { recordType = DnsRecordType.valueOf(it) }
+                        if (recordType.needsVayDnsServer()) {
+                            Text("Server must run vaydns-server with this record type.", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                         }
-                        // Record type applies to the DNSTT wire protocol: SSH+SlowDNS(DNSTT) and every
-                        // V2Ray+SlowDNS profile (V2Ray-via-DNS always runs libdnstt.so underneath; there is
-                        // no separate "Standard SlowDNS" choice for it). Not shown for SSH+Standard SlowDNS.
-                        if (!isSsh || protocol == SlowDnsProtocol.DNSTT) {
-                            Text("DNS record type", fontSize = 12.sp, color = Color(0xFF596273))
-                            Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                DnsRecordType.values().forEach { t ->
-                                    Chip(t.name, recordType == t) { recordType = t }
-                                }
-                            }
-                            if (recordType.needsVayDnsServer()) {
-                                Text(
-                                    "This needs the provider's server to run vaydns-server with -record-type ${recordType.flagValue()}. " +
-                                        "A stock dnstt-server only understands TXT and will not answer. Leave on AUTOMATIC unless " +
-                                        "the provider has told you to use a specific type.",
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.error
-                                )
-                            } else {
-                                Text(
-                                    "AUTOMATIC uses the original dnstt wire format (TXT) and works with any stock dnstt-server.",
-                                    fontSize = 12.sp, color = Color(0xFF596273)
-                                )
-                            }
-                        }
-                        Field("SlowDNS NS Domain", ns) { ns = it }
-                        Field("SlowDNS Public Key (64 hex)", key, singleLine = false) { key = it }
-                        Field("DNS: 8.8.8.8, https://… or tls://…", resolver) { resolver = it }
-                        Field("Extra resolvers (optional, one per line)", extraResolvers, singleLine = false) { extraResolvers = it }
-                        Text(
-                            "With Resolver relay on (Settings, default), DNSTT spreads its queries over ALL resolvers listed here at once and " +
-                                "stops using one that slows down or stops answering. 4 to 8 good resolvers is a sensible range. Works for SSH and V2Ray, with any SlowDNS server.",
-                            fontSize = 12.sp, color = Color(0xFF596273)
-                        )
-                        if (!isSsh) {
-                            Field("Parallel tunnels (1-16, default 2)", tunnels) { tunnels = it }
-                            Text(
-                                "Each tunnel is a separate DNSTT connection; connections are shared round-robin between them. With Resolver relay on, every tunnel uses all resolvers above, so 2 to 4 tunnels is usually enough. " +
-                                    "Without the relay, tunnels use the resolvers in turn and a slow or blocked resolver slows its share of connections. More tunnels use more battery and RAM. Tunnels that stop answering are restarted automatically.",
-                                fontSize = 12.sp, color = Color(0xFF596273)
-                            )
-                        }
+                        Field("DNS (Domain Name System)", resolver) { resolver = it }
+                        Text("Plain address for UDP, https:// for DoH, tls:// or dot:// for DoT. Example: 8.8.8.8 or tls://1.1.1.1", fontSize = 12.sp, color = Color(0xFF596273))
+                        Field("NS (Nameserver)", ns) { ns = it }
+                        Field("Public key", key) { key = it }
+                        Field("Extra resolvers (optional)", extraResolvers, singleLine = false) { extraResolvers = it }
+                        if (!isSsh) Field("Parallel tunnels (1-16)", tunnels) { tunnels = it }
                         OutlinedButton(
                             enabled = !scanning,
                             onClick = {
@@ -718,31 +662,67 @@ private fun ProfileEditor(value: TunnelConfig, creating: Boolean, onDismiss: () 
                             Text(scanInfo, fontSize = 12.sp, color = Color(0xFF596273))
                         }
                         if (showZone) {
-                            Field("Tunnel zone (optional, default = NS domain)", domain) { domain = it }
+                            Field("Tunnel zone (default = NS)", domain) { domain = it }
                         } else {
                             TextButton(onClick = { showZone = true }) { Text("Tunnel zone (advanced)", color = ChipInk) }
                         }
-                        if (!isSsh) {
-                            Text(
-                                "With SlowDNS the connection goes through the DNS tunnel. Server Host is used as the default SNI / WebSocket Host; Port is only saved with the config.",
-                                fontSize = 12.sp, color = Color(0xFF596273)
-                            )
+                    }
+                    Section("Server") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Chip("VLESS", payload == "VLESS") { payload = "VLESS" }
+                            Chip("VMess", payload == "VMESS") { payload = "VMESS" }
+                            if (viaDns) Chip("SSH", payload == "SSH") { payload = "SSH" }
+                        }
+                        if (isSsh) {
+                            Field("SSH Host", host) { host = it }
+                            Field("SSH Port", port) { port = it }
+                        } else {
+                            Field("Server host:port", hostPort) {
+                                hostPort = it
+                                val at = it.lastIndexOf(':')
+                                v2Host = (if (at >= 0) it.substring(0, at) else it).trim().removePrefix("[").removeSuffix("]")
+                                v2Port = if (at >= 0) it.substring(at + 1).trim() else ""
+                            }
+                            Text("Example: v2ray.example.com:443", fontSize = 12.sp, color = Color(0xFF596273))
                         }
                     }
-
-                    if (isSsh) Section("SSH") {
-                        Field("SSH Host", host) { host = it }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Field("SSH Port", port, Modifier.weight(1f)) { port = it }
-                            Field("SSH Username", username, Modifier.weight(2f)) { username = it }
+                    Section("Account") {
+                        if (isSsh) {
+                            Field("SSH Username", username) { username = it }
+                            Field("SSH Password", password, password = true) { password = it }
+                        } else {
+                            Field("UUID", v2Uuid) { v2Uuid = it }
+                            if (payload == "VLESS") {
+                                Drop("Flow", flow.ifEmpty { "Default" }, listOf("Default", "xtls-rprx-vision")) { flow = if (it == "Default") "" else it }
+                                if (flow.isNotEmpty()) Text("Flow works only with TCP + TLS.", fontSize = 12.sp)
+                            }
                         }
-                        Field("SSH Password", password, password = true) { password = it }
-                    } else Section("Options") {
-                        Field("VPN DNS (Optional, IPv4)", vpnDns) { vpnDns = it }
-                        Text("Blank = fast built-in DNS (names are resolved by your server). Or enter e.g. 8.8.8.8 to use a real DNS server through the tunnel.", fontSize = 12.sp, color = Color(0xFF596273))
-                        SwitchRow("Xray Mux (Multiplex streams, V2Ray)", v2Mux) { v2Mux = it }
-                        SwitchRow("Block ads (basic list)", ads) { ads = it }
-                        SwitchRow("Bypass LAN / private IPs", v2Lan) { v2Lan = it }
+                    }
+                    if (!isSsh) {
+                        Section("Transport") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Chip("WebSocket", v2Network == V2Network.WS) { v2Network = V2Network.WS }
+                                Chip("TCP", v2Network == V2Network.TCP) { v2Network = V2Network.TCP }
+                            }
+                            if (v2Network == V2Network.WS) {
+                                Field("Path", v2Path) { v2Path = it }
+                                Text("Empty = /", fontSize = 12.sp, color = Color(0xFF596273))
+                                Field("Host header", hostHeader) { hostHeader = it }
+                                Text("Empty = uses SNI or the server address", fontSize = 12.sp, color = Color(0xFF596273))
+                            }
+                        }
+                        Section("Security") {
+                            SwitchRow("Enable Security (TLS)", v2Tls) { v2Tls = it }
+                            if (v2Tls) Field("SNI (optional)", v2Sni) { v2Sni = it }
+                        }
+                        Section("Mux") {
+                            SwitchRow("Enable Mux: several connections over one", v2Mux) { v2Mux = it }
+                        }
+                        Section("Options") {
+                            Field("VPN DNS (optional, IPv4)", vpnDns) { vpnDns = it }
+                            SwitchRow("Block ads (basic list)", ads) { ads = it }
+                            SwitchRow("Bypass LAN / private IPs", v2Lan) { v2Lan = it }
+                        }
                     }
                 }
                 HorizontalDivider()
