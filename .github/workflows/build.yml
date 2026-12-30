@@ -71,6 +71,8 @@ jobs:
           mkdir -p "$J/arm64-v8a"
           cd /tmp/vaydns
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$J/arm64-v8a/libdnstt.so" ./vaydns-client
+          mkdir -p "$J/armeabi-v7a"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" -o "$J/armeabi-v7a/libdnstt.so" ./vaydns-client
           ls -l "$J"/*/libdnstt.so
           # Smoke test: host build, print -help so a flag-name change (e.g. -record-type values) is caught here
           # instead of first being discovered on a phone.
@@ -102,6 +104,8 @@ jobs:
           cd /tmp/xray
           export CGO_ENABLED=0
           GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -buildid=" -o "$J/arm64-v8a/libxray.so" ./main
+          mkdir -p "$J/armeabi-v7a"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -buildid=" -o "$J/armeabi-v7a/libxray.so" ./main
           ls -l "$J"/*/libxray.so
           # Host build only to validate the JSON that app/.../XrayConfig.kt produces.
           GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/xray-host ./main
