@@ -509,11 +509,14 @@ class V2RayEngine(private val context: Context) : TunnelEngine {
         try {
             // v1.9.0: libdnstt.so is VayDNS now (named flags, not positional; see DnsttSshEngine.kt for the
             // same change and why). -dnstt-compat unless the profile asked for a specific record type.
-            val compat = !recordType.needsVayDnsServer()
+            val listen = "127.0.0.1:${DNSTT_BASE_PORT + i}"
             val pb = ProcessBuilder(
-                listOf(bin.absolutePath) + DnsTransport.args(resolver) +
-                    (if (compat) listOf("-dnstt-compat") else listOf("-record-type", recordType.flagValue())) +
-                    listOf("-pubkey", key, "-domain", domain, "-listen", "127.0.0.1:${DNSTT_BASE_PORT + i}")
+                if (recordType.needsVayDnsServer()) {
+                    listOf(File(bin.parentFile, "libvaydns.so").path) + DnsTransport.args(resolver) +
+                        listOf("-record-type", recordType.flagValue(), "-pubkey", key, "-domain", domain, "-listen", listen)
+                } else {
+                    listOf(bin.absolutePath) + DnsTransport.args(resolver) + listOf("-pubkey", key, domain, listen)
+                }
             ).redirectErrorStream(true)
             // Many tunnels: one Go thread each is enough and keeps CPU and battery use down.
             pb.environment()["GOMAXPROCS"] = if (total > 2) "1" else "2"

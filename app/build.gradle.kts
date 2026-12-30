@@ -11,8 +11,8 @@ android {
         applicationId = "com.arbdnet.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 56
-        versionName = "2.0.2"
+        versionCode = 57
+        versionName = "2.0.3"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {
@@ -45,6 +45,7 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += "**/libdnstt.so"
+            keepDebugSymbols += "**/libvaydns.so"
             keepDebugSymbols += "**/libxray.so"
         }
     }

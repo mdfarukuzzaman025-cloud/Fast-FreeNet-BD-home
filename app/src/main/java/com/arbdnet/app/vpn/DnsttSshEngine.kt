@@ -125,23 +125,21 @@ class DnsttSshEngine(private val context: Context) : TunnelEngine {
         val recType = cfg.dnsRecordType
         val compat = !recType.needsVayDnsServer()
         if (compat) {
-            log("Starting DNSTT (vaydns-client, dnstt-compat mode): resolver=$dnsttResolver domain=$domain")
+            log("Starting DNSTT (stock dnstt-client): resolver=$dnsttResolver domain=$domain")
         } else {
             log("Starting DNSTT (vaydns-client, native mode, record-type=${recType.flagValue()}): resolver=$dnsttResolver domain=$domain")
             log("NOTE: the provider's server must run vaydns-server with -record-type ${recType.flagValue()} (not plain dnstt-server), or this will not connect.")
         }
         val ready = java.util.concurrent.CountDownLatch(1)
         try {
-            val args = buildList {
-                addAll(DnsTransport.args(dnsttResolver))
-                if (compat) add("-dnstt-compat") else {
-                    add("-record-type"); add(recType.flagValue())
-                }
-                add("-pubkey"); add(key)
-                add("-domain"); add(domain)
-                add("-listen"); add("127.0.0.1:$LOCAL_PORT")
+            val listen = "127.0.0.1:$LOCAL_PORT"
+            val cmd = if (compat) {
+                listOf(bin.absolutePath) + DnsTransport.args(dnsttResolver) + listOf("-pubkey", key, domain, listen)
+            } else {
+                listOf(File(bin.parentFile, "libvaydns.so").path) + DnsTransport.args(dnsttResolver) +
+                    listOf("-record-type", recType.flagValue(), "-pubkey", key, "-domain", domain, "-listen", listen)
             }
-            val started = ProcessBuilder(listOf(bin.absolutePath) + args).redirectErrorStream(true).start()
+            val started = ProcessBuilder(cmd).redirectErrorStream(true).start()
             process = started
             thread(isDaemon = true, name = "dnstt-log") {
                 try {
