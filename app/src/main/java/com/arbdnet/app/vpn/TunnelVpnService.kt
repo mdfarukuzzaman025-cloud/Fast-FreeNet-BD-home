@@ -11,6 +11,8 @@ import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
@@ -109,15 +111,34 @@ class TunnelVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         CrashReporter.init(applicationContext)
-        try { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netWatch) } catch (_: Exception) { }
+        try { getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+            NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), netWatch) } catch (_: Exception) { }
     }
 
+    // Only physical networks are watched: our own VPN coming up must never count as a network change.
+    private val physical = LinkedHashMap<Network, Boolean>() // network -> is Wi-Fi/Ethernet
     private var lastNet: Network? = null
+    private var lastNetReconnect = 0L
     private val netWatch = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            val changed = lastNet != null && lastNet != network
-            lastNet = network
-            if (changed && _connectedAt.value != 0L && SettingsStore(applicationContext).autoReconnect) {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            physical[network] = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            check()
+        }
+        override fun onLost(network: Network) {
+            physical.remove(network)
+            check()
+        }
+        private fun check() {
+            val best = physical.entries.firstOrNull { it.value }?.key ?: physical.keys.firstOrNull() ?: return
+            val changed = lastNet != null && lastNet != best
+            lastNet = best
+            val now = SystemClock.elapsedRealtime()
+            if (changed && _connectedAt.value != 0L && now - lastNetReconnect > 15_000 &&
+                SettingsStore(applicationContext).autoReconnect
+            ) {
+                lastNetReconnect = now
                 reconnectAttempts = 0
                 handleTunnelLost("Network changed; reconnecting.")
             }

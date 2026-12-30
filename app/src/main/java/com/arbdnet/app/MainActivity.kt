@@ -627,7 +627,7 @@ private fun SettingsScreen(settings: SettingsStore, modifier: Modifier) {
                 }
                 OutlinedButton(onClick = { settings.resetUsage(); usageReset++ }) { Text("Reset data counter") }
                 Text("Changes apply from the next connection.", color = Muted, fontSize = 12.sp)
-                Text("ARBDNEt VPN • Version 2.0.0", color = Muted, fontSize = 12.sp)
+                Text("ARBDNEt VPN • Version 2.0.1", color = Muted, fontSize = 12.sp)
             }
     }
 }
